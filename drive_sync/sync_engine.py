@@ -42,6 +42,12 @@ _rclone_lock = asyncio.Lock()
 # ver ADR-017 (emenda o playbook de recovery do ADR-003).
 _FORCE_EMPTY_2FA = ["--protondrive-2fa", ""]
 
+# ADR-023 (#120): um envio que falha no meio deixa um rascunho no Proton, e toda
+# tentativa seguinte do mesmo arquivo aborta o folder com "a draft exist". Com o
+# flag, o backend apaga o rascunho e recomeça, preservando a versão ativa. Riscos
+# (corrida com outro cliente, travamento em arquivos > 4 MB sob 502) no ADR.
+_REPLACE_STALE_DRAFT = ["--protondrive-replace-existing-draft=true"]
+
 # Tabela canônica dos pares (code, status) reconhecidos pelo classificador.
 # Origem empírica de cada par:
 # - (8002, 422): incidente 2026-05-11 — Code=8002 em /api/auth/v4/2fa ("Incorrect login credentials").
@@ -467,6 +473,9 @@ class RcloneEngine:
     def _base_cmd(self) -> list[str]:
         return [
             self.app.rclone.binary,
+            # Antes dos global_flags: a última ocorrência vence no rclone, então
+            # `...draft=false` no config desliga este default.
+            *_REPLACE_STALE_DRAFT,
             *self.app.rclone.global_flags,
             *_FORCE_EMPTY_2FA,
         ]
