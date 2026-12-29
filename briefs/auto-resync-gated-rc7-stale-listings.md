@@ -1,12 +1,11 @@
 # Problem Brief: auto-recuperação data-safe de rc=7 stale-listings no daemon
 
-- Frozen at: 2026-08-27 (frozen after operator decision on the central risk fork — pre-check posture = dry-run gated, 2026-08-27)
+- Frozen at: pendente
 - Mode: verifiable
 - Distilled from dossier: auto-resync-gated-rc7-stale-listings (`.throughline/dossiers/`)
-- Brief version: v1
-- Status: FROZEN
+- Brief version: v2
+- Status: DRAFT (aguarda aprovação do operador)
 - Parent frame: `briefs/recovery-safety-abort-bisync.md` (v1) — este Brief é o braço de CÓDIGO (daemon) da mesma família de recovery; o pai cobre o playbook MANUAL (J1) e defere a auto-recuperação de rc=1 (seu N2) com `Trigger-source: #47`. Este Brief é esse #47.
-- Amendments: none
 
 ## Problem statement
 Uma queda de rede no meio de um `rclone bisync` longo destrói o estado de listagem (`.lst`) do bisync —
@@ -14,13 +13,13 @@ os dados locais e remotos ficam intactos, só o estado de baseline morre — e o
 aquela pasta a cada ciclo com um erro stale-listings ("cannot find prior Path1 or Path2 listings / Must
 run --resync to recover"), permanecendo degradado **indefinidamente até uma recuperação manual**. O modo
 de falha é estrutural em pastas grandes (quanto maior a árvore, mais longa a janela de listagem em que uma
-queda de rede corrompe o estado), e o caso dominante é **benigno** (estado perdido, árvores ainda
-coincidem) — auto-recuperável sem violar o espírito de "nunca auto-recuperar divergência genuína", desde
+queda de rede corrompe o estado). Dois casos são **benignos**: as árvores ainda coincidem, ou só falta
+enviar arquivos que existem apenas no disco (o envio parou no meio). Ambos são auto-recuperáveis sem violar o espírito de "nunca auto-recuperar divergência genuína", desde
 que a segurança do dado seja provada antes de agir.
 
 ## Jobs in scope
 - J1: Quando o daemon classificar um abort do tipo stale-listings **E** provar, por um pre-check
-  data-safe, que a recuperação não altera dado, auto-curar a pasta (reconstruir o baseline de listagem via
+  data-safe, que a recuperação não altera nem apaga nada que já exista e nada traz de volta ao disco, auto-curar a pasta (reconstruir o baseline de listagem via
   o mecanismo de recuperação live-flags do próprio daemon) em vez de permanecer degradado — reduzindo o
   tempo-até-recuperação do caso benigno de horas/dias para ~1 ciclo.
 
@@ -45,10 +44,14 @@ que a segurança do dado seja provada antes de agir.
   igualmente restrita, gated-por-probe, já foi aberta ao mesmo invariante para flakiness transitória de
   provedor — este Brief segue a mesma forma.
 - C2: **Data-safety informada pela semântica de UNIÃO da recuperação (F2).** A operação de recuperação
-  (`--resync`) é uma união: itens presentes só no lado remoto são copiados de volta ao local. Uma
-  recuperação indevida portanto **RESSUSCITA conteúdo deletado** — não é neutra. O pre-check tem de provar
-  que a união é um no-op (0 transferências, 0 deleções) ANTES de agir; um proxy raso que não veja
-  divergência aninhada é insuficiente.
+  (`--resync`) é uma união: copia para cada lado o que só existe no outro. O pre-check tem de provar, ANTES
+  de agir, que ela no máximo **envia ao remoto arquivos que só existem no disco**:
+  - **Item só no remoto reprova:** pode ser algo apagado no disco que ainda não propagou, e a união o
+    **ressuscitaria**.
+  - **Item nos dois lados com conteúdo diferente reprova:** a união sobrescreveria uma das versões.
+  - Um proxy raso, que não veja divergência aninhada, é insuficiente.
+
+  Fonte: opção recomendada pelo agente; a escolha foi delegada pelo operador em 2026-12-29.
 - C3: **Custo proporcional; roda sob o lock serializado de rclone.** O pre-check ocorre no mesmo caminho
   serializado das chamadas rclone (uma corre por vez). Aceita-se o custo de uma passada de listagem (a
   operação de recuperação faria essa passada de qualquer modo); recusa-se custo que exceda isso
@@ -56,11 +59,13 @@ que a segurança do dado seja provada antes de agir.
 
 ## Success criteria
 - S1: O tempo-até-recuperação do caso stale-listings benigno cai de horas/dias para ~1 ciclo. — verifiable:
-  dado um estado `.lst` destruído com as árvores local/remoto coincidentes, o daemon retoma a pasta com
-  sucesso dentro de 1 ciclo, sem intervenção manual.
-- S2: ZERO auto-recuperação em qualquer caso genuinamente divergente. — verifiable: dado um estado onde a
-  união NÃO é no-op (o lado remoto tem itens ausentes no local, ou vice-versa), o pre-check reprova e a
-  pasta permanece degradada + sinalizada; nenhuma transferência/deleção é disparada pela auto-recuperação.
+  dado um estado `.lst` destruído com as árvores coincidentes, ou com arquivos a mais só no disco, o daemon
+  retoma a pasta com sucesso sem intervenção manual, dentro de 1 ciclo quando o envio restante cabe no
+  limite de tempo do job; quando não cabe, a cada ciclo falta menos arquivo, até concluir.
+- S2: ZERO auto-recuperação quando ela traria algo de volta ao disco ou sobrescreveria uma versão. —
+  verifiable: dado um estado com qualquer item só no remoto, ou qualquer arquivo diferente nos dois lados,
+  o pre-check reprova e a pasta permanece degradada + sinalizada; a auto-recuperação não dispara nenhuma
+  transferência nem deleção.
 - S3: Observabilidade house-style. — verifiable: o dispatch da auto-recuperação (tentada / bem-sucedida /
   reprovada-no-pre-check) é greppável no journal com tag dedicada, no padrão das tags de erro existentes;
   sem double-signal indevido com o watchdog externo.
@@ -91,7 +96,18 @@ que a segurança do dado seja provada antes de agir.
   real) — a forma "exceção restrita + gate + fail-safe para degradado" já está estabelecida. — basis:
   retrieved (ADR-016, 2026-08-27).
 
+- F8: O log do `--resync --dry-run` não distingue uma adição de uma sobrescrita (as duas saem como `Skipped
+  copy`); a comparação das listagens dos dois lados distingue. — basis: retrieved (experimento local em #92,
+  2026-09-21, rclone v1.74.3).
+- F9: Dos 8 pre-checks reprovados cujas listagens ainda existem (2026-05-17 a 2026-12-29), 6 tinham só
+  arquivos a mais no disco; 2 tinham também itens só no remoto e versões diferentes. A amostra é a que
+  sobreviveu no cache, não o total de reprovações. — basis: retrieved (medição com
+  `drive_sync/listing_diff.py`, 2026-12-29).
+
 ## Deliberate exclusions (from the dossier)
+- Aceitar também itens **só no remoto** quando nada seria sobrescrito — rejeitado: sem baseline vivo, não há
+  como separar "arquivo novo no remoto" de "apagado no disco e não propagado" (C2); aconteceu com 164
+  arquivos em 2026-10-09 (#106). — recomendação do agente, escolha delegada pelo operador, 2026-12-29.
 - Candidato de pre-check "comparação top-level de árvores" (a direção original do item de tracker) —
   carried-narrowed → NÃO adotado como o gate: é um PROXY raso que deixa passar divergência aninhada,
   violando C2 (S2). Sobrevive apenas como otimização possível (early-reject barato antes do pre-check
@@ -105,8 +121,7 @@ que a segurança do dado seja provada antes de agir.
 ## Solution-space status (NOT a solution)
 - Vehicle: committed (código no daemon — a família de recovery já tem o braço-doc entregue; este é o braço
   de código). A postura de RISCO do pre-check está DECIDIDA pelo operador (2026-08-27): o gate é a prova
-  data-safe direta (a recuperação em modo dry-run tem de reportar união no-op — 0 transferências, 0
-  deleções — antes de agir), não um proxy estrutural raso.
+  data-safe direta da própria recuperação em modo dry-run, com o critério de C2, não um proxy estrutural raso.
 - Settled when: a fase de solução (design/Spec → build) resolve as mecânicas AINDA abertas — onde no
   `sync_engine`/`daemon` a exceção é aberta; semântica de retry (mesmo ciclo vs próximo); limite de 1
   tentativa (auto-recuperação que falha → degradado, sem loop); reuso da infra de sinalização per-folder

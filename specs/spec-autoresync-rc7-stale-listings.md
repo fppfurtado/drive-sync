@@ -1,19 +1,9 @@
 # Spec: auto-recuperação data-safe de rc=7 stale-listings no daemon
 
-- Frozen at: 2026-08-27 (frozen after operator approval on 2026-08-27)
-- Spec version: v2
-- Source: Problem Brief `briefs/auto-resync-gated-rc7-stale-listings.md` v1 (FROZEN) — tracker #47
-- Status: FROZEN
-- Amendments:
-  - **v1→v2 (2026-09-08, tracker #86):** o **quê** — falha de EXECUÇÃO do `--resync`
-    real (rc≠0) passa a **liberar** o guard de 1-tentativa (D4) em vez de consumi-lo;
-    o latch fica só para o caso de **divergência** provada. O **porquê** — evidência de
-    campo (incidente `home-bin` 2026-09-07): uma falha transitória do `--resync` real
-    (`connection refused` / 5xx não classificado como `AuthDegradedError`, devolvido
-    como rc cru) latcheava a auto-recuperação **até o restart**, violando `brief:S1`
-    (MTTR ~1 ciclo; o folder ficou 12h+ degradado). Adiciona **D6** + **SP-T6**, corrige
-    §Error handling. **Aprovação:** delegação do operador ("a bola está com você, pode
-    resolver", 2026-09-08); terminal via merge do PR de #86 (o operador executa o merge).
+- Frozen at: pendente
+- Spec version: v3
+- Source: Problem Brief `briefs/auto-resync-gated-rc7-stale-listings.md` v2 — tracker #47, #92, #105
+- Status: DRAFT (aguarda aprovação do operador)
 
 > Sem PRD (rota Brief→Spec decidida com o operador 2026-08-27: feature de 1 job num
 > daemon existente; o "what" já vive no Brief). A traceabilidade cita o Brief por ID
@@ -29,8 +19,8 @@ questions do Brief genuinamente exigem, mais o cross-cutting de observabilidade.
 
 **Approach:** dentro do branch `rc != 0` de `bisync_folder` (F5), quando o stderr casa a
 assinatura stale-listings, o engine tenta uma auto-recuperação **gated por dry-run**:
-prova que `--resync` é união no-op (0 transfers / 0 deletes) e só então reconstrói o
-baseline com o `--resync` real; senão permanece degradado (caminho de hoje). Guard de
+prova que o `--resync` no máximo envia arquivos que só existem no disco (D7) e só então
+reconstrói o baseline com o `--resync` real; senão permanece degradado. Guard de
 1-tentativa-por-episódio em memória. Tudo em `sync_engine` (onde vivem o cmd/flags/marker
 exatos); o daemon fica quase intocado — a recuperação é transparente (recupera→`True`;
 falha→`False`, e o staleness ADR-005 sinaliza como hoje).
@@ -47,17 +37,15 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
 - **D2 — Gate = dry-run dedicado (2 passadas), não interpretar a própria tentativa** (resolve
   open-Q1). O `--resync` real é união e MUTA (F2: ressuscita conteúdo deletado). Logo não dá
   para "interpretar a saída da própria recuperação" — ela já agiu. A prova tem de ser um
-  passo `--resync --dry-run` ANTES: se reportar união no-op (0 transfers, 0 deletes) → roda o
-  `--resync` real; senão → não age. Custo: a passada extra de listagem do dry-run (C3 aceita
+  passo `--resync --dry-run` ANTES: se passar no critério de D7 → roda o `--resync` real;
+  senão → não age. Custo: a passada extra de listagem do dry-run (C3 aceita
   "a passada que a recuperação faria de qualquer modo"; o dry-run é a prova adicional,
   bounded, e só ocorre num folder já preso). O candidato "interpretar a própria tentativa" é
   rejeitado por inseguro.
 
-- **D3 — `--resync-mode path1` NÃO é usado no caminho auto.** A recuperação manual do
-  Brief-pai usou `--resync-mode path1` (F6), mas ele só importa quando há divergência a
-  resolver. Aqui o `--resync` real só dispara APÓS o dry-run provar união no-op — não há nada
-  a copiar/deletar em direção alguma, então `--resync-mode` é inócuo. Omiti-lo mantém o cmd
-  mais simples sem perder segurança (a segurança vem do gate dry-run, não do mode).
+- **D3 — `--resync-mode` não é passado no caminho auto.** Ele só decide quem vence quando um
+  arquivo difere nos dois lados, e D7 reprova esse caso antes. Se uma edição local cair entre
+  o dry-run e o `--resync` real, vale o default do rclone (`path1`, o disco), que é o desejado.
 
 - **D4 — Guard de 1-tentativa-por-episódio, in-memory** (resolve open-Q2: retry + "1
   tentativa"). `RcloneEngine` mantém `set[Path]` de markers com auto-recuperação já tentada
@@ -68,7 +56,8 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   re-avaliar-janela pós-restart de ADR-007). **Retry = mesmo-ciclo** (dry-run + resync rodam
   inline na única chamada de `bisync_folder`), não próximo-ciclo — mais simples e
   self-contained. Sem loop: o caso divergente é tentado no máximo 1×/episódio, evitando o
-  custo do dry-run a cada ciclo num folder divergente preso.
+  custo do dry-run a cada ciclo num folder divergente preso. "Tentada" conta só o veredito
+  `divergent`; falha de execução e dry-run inconclusivo liberam o guard (D6, D8).
 
 - **D5 — Kill-switch de config `rclone.auto_resync_stale_listings: bool` (default `true`).**
   C1 exige exceção restrita e fail-safe; precedente do repo é que toda feature de recovery
@@ -86,23 +75,48 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   levantar — consumia a única tentativa do episódio (D4) e barrava a auto-recuperação
   **pela vida inteira do processo**, violando `brief:S1` (o folder ficou 12h+ degradado, não
   ~1 ciclo). **Correção:** o guard de 1-tentativa é **liberado** quando o `--resync` real
-  falha por rc≠0 — a prova no-op já passou, logo a falha é de **execução** (transitória),
+  falha por rc≠0 — a prova de D7 já passou, logo a falha é de **execução** (transitória),
   não de **divergência**; o próximo ciclo re-tenta. Simétrico ao `discard` que o caminho de
   **exceção** já fazia (`AuthDegradedError`/`StuckJobError` levantados) — a assimetria era só
   um artefato de o rclone sinalizar via rc≠0 em vez de exceção. O latch permanece **só** para
-  a **divergência genuína** (dry-run provou transfer/delete) — o alvo real do anti-thrash de
+  a **divergência genuína** (veredito `divergent` de D8) — o alvo real do anti-thrash de
   D4. **Custo aceito:** um folder cujo `--resync` real falhe **persistentemente** (raro — infra
   fora derruba antes o `_ensure_remote_dir`, retornando `False` antes de chegar à
   auto-recuperação) re-roda o dry-run a cada ciclo; mesmo perfil de custo que o caminho de
-  exceção já aceitava. Fail-safe preservado: nada muda no gate data-safe (dry-run continua
-  provando no-op antes de qualquer `--resync` real).
+  exceção já aceitava. Fail-safe preservado: nenhum `--resync` real roda sem a prova de D7.
+
+- **D7 — Critério do gate: listagens, não o log.** O log não distingue adição de sobrescrita
+  (brief:F8). O dry-run roda com `--workdir` temporário e exclusivo, e o engine compara as duas
+  listagens `.lst-dry` que ele escreve, com `listing_diff.classify_dry_run` (o mesmo comparador
+  de `drive-sync --dry-run-resync`). Aprova **se e só se**:
+  - nenhum item (arquivo ou pasta) existe só no remoto;
+  - nenhum item existe nos dois lados com tamanho ou data diferente (tolerância de 1s).
+
+  Itens só no disco não reprovam, em qualquer quantidade. Sem teto de volume: o limite de tempo
+  do job (ADR-018) já o contém, e o que subiu antes do corte não é reenviado. O predicado é
+  próprio do daemon, mais estrito que o `additive_only` do diagnóstico manual, que aceita itens
+  só no remoto. Substitui a leitura do log (`_dryrun_resync_is_noop`), que deixa de existir.
+
+- **D8 — Três vereditos do dry-run** (resolve #105):
+
+  | Veredito | Quando | Guard |
+  |---|---|---|
+  | aprovado | rc=0, listagens lidas, critério de D7 atendido | segue para o `--resync` real |
+  | `divergent` | rc=0, listagens lidas, critério de D7 violado | latcheado (D4) |
+  | `inconclusive` | rc≠0, ou listagem ausente, ilegível ou de formato inesperado | liberado |
+
+  `inconclusive` nunca age. Libera o guard porque não é um veredito sobre os dados: um dry-run
+  que caiu por rede não pode prender a pasta até o restart. Custo aceito: se a falha persistir,
+  o dry-run roda de novo a cada ciclo.
 
 ### Cross-cutting
 
 - **Observabilidade (brief:S3).** Tag dedicada `[BISYNC_AUTORESYNC]`, greppável, no padrão
   das tags de ADR-012, com os desfechos distintos:
-  `attempted` · `recovered` · `skipped (divergent: pre-check reprovou — Nt/Nd)` ·
-  `skipped (already attempted this episode)` · `skipped (disabled)`.
+  `attempted` · `recovered` · `skipped (divergent …)` · `skipped (inconclusive …)` ·
+  `skipped (resync real falhou …)`. O `recovered` diz quantos itens só do disco foram enviados;
+  o `divergent` diz quantos itens só no remoto e quantos diferentes, com até 3 exemplos de cada;
+  o `inconclusive` grava o stderr completo (ADR-012) e aponta o arquivo.
   `journalctl --user -u drive-sync --grep "BISYNC_AUTORESYNC"` dá o dispatch.
 - **Sem double-signal com o watchdog (brief:S3).** Auto-recuperação bem-sucedida é
   **silenciosa no notify-send** (só journal), como o reset de degraded de ADR-005 — não
@@ -113,9 +127,11 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   o guard** para re-tentar no próximo ciclo — a falha é de execução (transitória), não
   divergência (**D6/emenda #86**; a versão v1 mantinha o guard consumido → latch até restart,
   refutado em campo). Um `AuthDegradedError` ou `StuckJobError` levantado durante o dry-run/resync
-  propaga normalmente (o daemon já os trata) e também libera o guard. O TOCTOU dry-run→resync sob o lock serializado (ADR-001) só admite mudança de FS
-  local benigna (upload de arquivo novo é desejado, nunca ressurreição); o remote só muda via
-  este daemon, que segura o lock — risco benigno, registrado como invalidator.
+  propaga normalmente (o daemon já os trata) e também libera o guard. **Janela entre o dry-run e o
+  `--resync` real:** o lock serializado (ADR-001) impede outra chamada do daemon, mas não uma
+  mudança local. Arquivo novo ou editado sobe, como desejado. Arquivo **apagado** do disco nessa
+  janela volta do remoto. O limite já existia com o critério anterior e é aceito: a janela é o
+  tempo de um dry-run (cerca de 25 min em `areas`), e o arquivo pode ser apagado de novo.
 
 ## Task plan
 
@@ -145,20 +161,21 @@ pytest persistido (regressão), no padrão de `tests/`.
 
 - **SP-T4**: mecanismo gated de auto-recuperação em `bisync_folder` (D1-D4) — no branch
   `rc != 0`, se stale-listings (SP-T2) E habilitado (SP-T3) E guard permite: rodar
-  `--resync --dry-run` (parse de SP-T1); provado no-op → rodar `--resync` real e retornar seu
+  `--resync --dry-run` (critério de D7); aprovado → rodar `--resync` real e retornar seu
   resultado; senão → `False`. Guard `set[Path]` em `RcloneEngine`, limpo no sucesso. Tag
   `[BISYNC_AUTORESYNC]` (D5). — implements `brief:J1`; serves `brief:S1`, `brief:S2`,
   `brief:C2`, `brief:C3` — acceptance (EARS):
-  - "WHEN um folder aborta com rc=7 stale-listings E o dry-run de `--resync` prova união no-op,
+  - "WHEN um folder aborta com rc=7 stale-listings E o dry-run de `--resync` é aprovado (D7),
     o SISTEMA SHALL rodar o `--resync` real e retomar o folder com sucesso na MESMA chamada,
     sem intervenção manual." (brief:S1)
-  - "IF o dry-run de `--resync` reporta QUALQUER transfer ou delete (divergência real), THEN o
+  - "IF o dry-run de `--resync` mostra item só no remoto ou diferente nos dois lados, THEN o
     SISTEMA SHALL NOT disparar `--resync` e SHALL manter o folder degradado + sinalizado; zero
     transfer/delete é disparado pela auto-recuperação." (brief:S2 · C2)
   - "WHILE um folder já teve auto-recuperação tentada no episódio corrente (sem sucesso de
     bisync intermediário), o SISTEMA SHALL NOT re-tentar a auto-recuperação naquele folder
     (sem loop de dry-run)." (D4)
   - depends on: SP-T1, SP-T2, SP-T3
+  - Critério do gate e vereditos: os de SP-T7.
 
 - **SP-T5**: doc-sync + ADR (obrigatório: a feature muda o comportamento do invariante
   documentado). — (a) novo `docs/decisions/ADR-019-auto-resync-gated-rc7-stale-listings.md`
@@ -175,21 +192,36 @@ pytest persistido (regressão), no padrão de `tests/`.
   (`recovered`/`divergent`/`resync_failed`); o caller em `bisync_folder` faz `discard` do
   marker no `resync_failed` (simétrico ao caminho de exceção). — implements `D6`; corrige a
   regressão de `brief:S1` — acceptance (EARS):
-  - "WHEN o dry-run prova união no-op E o `--resync` real falha com rc≠0, o SISTEMA SHALL
+  - "WHEN o dry-run é aprovado E o `--resync` real falha com rc≠0, o SISTEMA SHALL
     manter o folder degradado NAQUELE ciclo (retorna `False`) MAS SHALL liberar o guard de
     1-tentativa, de modo que o próximo ciclo re-tente a auto-recuperação." (D6 · brief:S1)
-  - "WHILE a divergência genuína foi provada pelo dry-run (transfer/delete), o SISTEMA SHALL
+  - "WHILE a divergência genuína foi provada pelo dry-run (veredito `divergent`), o SISTEMA SHALL
     manter o guard latcheado no episódio (anti-thrash D4 preservado)." (D4)
   - depends on: SP-T4
 
+- **SP-T7**: gate por listagens e três vereditos (D7, D8) em `_attempt_gated_autoresync`; remover
+  `_dryrun_resync_is_noop` e suas regexes; doc-sync em ADR-019, `CLAUDE.md` e playbook (seção
+  rc=7). — implements `brief:J1`; serves `brief:S1`, `brief:S2`, `brief:S3`, `brief:C2` —
+  acceptance (EARS), com rclone real entre pastas locais nos três primeiros:
+  - "WHEN as árvores diferem só por arquivos presentes no disco, o SISTEMA SHALL recuperar a
+    pasta na mesma chamada, e os arquivos SHALL existir no remoto ao final."
+  - "IF existe qualquer item só no remoto, com ou sem itens só no disco, THEN o SISTEMA SHALL
+    NOT rodar o `--resync` real, SHALL NOT criar esse item no disco e SHALL manter o guard."
+  - "IF um arquivo difere em tamanho ou data nos dois lados, THEN o SISTEMA SHALL NOT rodar o
+    `--resync` real, e as duas versões SHALL ficar intactas."
+  - "IF o dry-run termina com rc≠0 ou sem listagens legíveis, THEN o SISTEMA SHALL NOT rodar o
+    `--resync` real, SHALL liberar o guard e SHALL gravar o stderr completo."
+  - "O dry-run SHALL NOT alterar os arquivos de listagem do cache de bisync da pasta."
+  - depends on: SP-T4, SP-T6
+
 ## Coverage check (cada item in-scope → ≥1 task)
 
-- `brief:J1` (auto-curar gated) → SP-T4
-- `brief:S1` (MTTR benigno → ~1 ciclo) → SP-T4 (acceptance 1) + SP-T6 (não regride sob falha transitória do resync real — emenda #86)
-- `brief:S2` (ZERO auto-recuperação em divergência) → SP-T4 (acceptance 2)
+- `brief:J1` (auto-curar gated) → SP-T4, SP-T7
+- `brief:S1` (MTTR benigno → ~1 ciclo) → SP-T4 (acceptance 1) + SP-T6 (falha transitória do resync real) + SP-T7 (arquivos só no disco)
+- `brief:S2` (ZERO ressurreição ou sobrescrita) → SP-T4 (acceptance 2) + SP-T7 (acceptances 2 e 3)
 - `brief:S3` (observabilidade + sem double-signal) → SP-T4 (tag) + SP-T5 (playbook)
 - `brief:C1` (exceção restrita/fail-safe) → SP-T3 (kill-switch) + SP-T4 (fail-safe: falha→degradado)
-- `brief:C2` (data-safety pela união) → SP-T1 (parse) + SP-T4 (acceptance 2)
+- `brief:C2` (data-safety pela união) → SP-T7 (D7)
 - `brief:C3` (custo proporcional) → SP-T4 (D2: dry-run + resync, sem hash item-a-item)
 - `brief:N2` (assume assinatura reconhecida) → SP-T2
 - Sem task órfã (nenhuma task sem item de Brief).
@@ -219,25 +251,20 @@ pytest persistido (regressão), no padrão de `tests/`.
 
 ## Risks / unknowns
 
-- **R1 — parse da saída de `rclone bisync --resync --dry-run` é frágil / version-específica.**
-  Toda a garantia de data-safety (S2) repousa em detectar corretamente "união no-op". Uma parse
-  que falhe para o lado errado (achar no-op quando há divergência) causaria a ressurreição que
-  a feature existe para evitar. — mitigação: **SP-T1 (spike dedicado)** fixa o formato em
-  v1.74.3 com amostras reais dos dois casos ANTES de SP-T4; fail-safe por construção (parse
-  ambígua/erro → trata como NÃO-no-op → não age, segue degradado).
-- **R2 — rclone atualiza e muda o formato de saída do dry-run.** — mitigação: o kill-switch
-  (D5) permite desligar; SP-T1 registra a versão testada; parse conservadora (fail para
-  não-agir). Gatilho de revisão: bump de rclone major/minor.
+- **R1 — a segurança do gate repousa na leitura das listagens do bisync, formato interno do
+  rclone.** — mitigação: o comparador recusa linha ou cabeçalho que não reconhece, o que dá
+  `inconclusive` e não age.
+- **R2 — uma atualização do rclone muda o formato ou o lugar das listagens.** — mitigação: mesmo
+  fail-safe; os testes de SP-T7 rodam o rclone instalado; o kill-switch (D5) desliga. Sinal:
+  `skipped (inconclusive …)` repetido.
+- **R3 — a comparação é por tamanho e data, sem hash** (as listagens não trazem hash). Versões
+  diferentes com o mesmo tamanho e data a menos de 1s passam por iguais. É o critério que o
+  próprio bisync usa, então o `--resync` real também não as tocaria.
 
 ## Assumptions & invalidators
 
-- **A parse de SP-T1 detecta no-op de forma confiável em v1.74.3** — invalidado se, no build,
-  a saída do dry-run não expuser um sinal robusto de "0 operações" (então: escalar para um gate
-  alternativo — ex.: `rclone check` dos dois lados — ou manter a feature desligada por default).
-- **O `--resync` real dispara apenas após prova no-op, tornando `--resync-mode` inócuo (D3)** —
-  invalidado se um caso real mostrar transfer/delete no `--resync` real apesar do dry-run
-  no-op (TOCTOU não-benigno) — sinal: um `[BISYNC_AUTORESYNC] recovered` seguido de bytes
-  transferidos no log do resync. Improvável sob o lock serializado (ADR-001).
+- **O `--resync` real faz só o que o dry-run mostrou** — invalidado se um `recovered` for seguido
+  de arquivo novo no disco vindo do remoto, fora do limite declarado em §Error handling.
 - **Guard in-memory + reset-no-restart é suficiente** — invalidado se um crash-loop de restart
   frequente fizer a auto-recuperação divergente re-disparar o dry-run com custo material; sinal:
   `[BISYNC_AUTORESYNC] attempted` repetido a cada restart num folder divergente.
