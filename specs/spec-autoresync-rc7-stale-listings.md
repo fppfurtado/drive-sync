@@ -53,7 +53,7 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
 - **D4 — Guard de 1-tentativa-por-episódio, in-memory** (resolve open-Q2: retry + "1
   tentativa"). `RcloneEngine` mantém `set[Path]` de markers com auto-recuperação já tentada
   neste episódio. Ao detectar stale-listings: marker no set → **pula** a auto-recuperação
-  (loga skip, retorna `False`, segue degradado via ADR-005 como hoje); senão → registra o
+  (retorna `False`, segue degradado via ADR-005 como hoje); senão → registra o
   marker e tenta. Limpo em QUALQUER sucesso de bisync (o `marker.touch()` existente). Reseta
   no restart (novo processo → set vazio → 1 tentativa fresca; aceito, simétrico ao
   re-avaliar-janela pós-restart de ADR-007). **Retry = mesmo-ciclo** (dry-run + resync rodam
@@ -66,7 +66,8 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   ganha knob (`infra_storm_threshold`, `max_job_runtime_seconds`). Default ON (o ponto é
   reduzir MTTR); opt-out para o operador paranoico ou se a parse do dry-run algum dia se
   provar não-confiável. Validado em `load_config` como os irmãos. Com `false`, o comportamento
-  é só logar `BISYNC_FAIL` e seguir degradado: nem o gate nem o `--recover` (D7) agem.
+  é o de antes da feature: nem o gate nem o `--recover` (D7) agem, e o abort segue o
+  caminho de erro comum (`BISYNC_FAIL`), sem linha `[BISYNC_AUTORESYNC]`.
 
 - **D6 — Falha de EXECUÇÃO do `--resync` real (rc≠0) libera o guard; só divergência o
   mantém latcheado (emenda #86, 2026-09-08).** A evidência de campo (incidente `home-bin`
@@ -88,14 +89,18 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   exceção já aceitava. Fail-safe preservado: nada muda no gate data-safe (dry-run continua
   provando no-op antes de qualquer `--resync` real).
 
-- **D7 — `--recover` em toda chamada de bisync**, montado em `build_bisync_cmd`, quando o
-  kill-switch de D5 está ligado (sem knob novo). Depois de uma interrupção, o rclone volta à
+- **D7 — `--recover` na rodada normal de bisync**, quando o kill-switch de D5 está ligado (sem
+  knob novo). `bisync_folder` o acrescenta só quando a chamada não leva `--resync`: a primeira
+  sincronização, o gate e o `--dry-run-resync` seguem com os comandos de hoje. Depois de uma interrupção, o rclone volta à
   listagem da última rodada boa (`.lst-old`) e segue as regras de uma rodada normal, sem
   `--resync`. Seguem valendo `too many deletes` e a parada por pasta vazia. Sem `--resilient`:
   nos ensaios, `--recover` sozinho cobriu também a falha de envio de um arquivo.
   - **Sem `.lst-old`**, o abort segue rc=7 stale-listings e cai no gate (D2), inalterado.
   - **Primeira sincronização** (marker ausente): inalterada, `--resync` a cada ciclo até concluir.
   - **Trava vencida** (ADR-022): deixa de levar a rc=7 quando há `.lst-old`.
+  - **Pasta vazia:** o abort do rclone (`Empty current Path1 listing`) também pede `--resync`,
+    casa a assinatura stale-listings e vai ao gate, que reprova porque tudo está só no remoto.
+    Quando os arquivos voltam, a rodada normal retoma sem depender do guard. Sem aviso próprio.
   - **Listagem defasada:** `.lst-old` se renova a cada rodada normal bem-sucedida. Nos ensaios
     com ela anterior ao último `--resync`, nenhum arquivo se perdeu.
 
@@ -103,11 +108,12 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
 
 - **Observabilidade (brief:S3).** Tag dedicada `[BISYNC_AUTORESYNC]`, greppável, no padrão
   das tags de ADR-012, com os desfechos distintos:
-  `attempted` · `recovered` · `skipped (divergent: pre-check reprovou — Nt/Nd)` ·
-  `skipped (already attempted this episode)` · `skipped (disabled)`.
+  `attempted` · `recovered` · `resumed` (D7) · `skipped (divergent …)` ·
+  `skipped (resync real falhou …)`.
   `journalctl --user -u drive-sync --grep "BISYNC_AUTORESYNC"` dá o dispatch.
-- **Retomada visível.** Rodada com rc=0 cuja saída traz `Reverting to prior backup` loga
-  `[BISYNC_AUTORESYNC] recovered (última rodada boa)`. Se a rodada falha, vale o `[BISYNC_FAIL]`.
+- **Retomada visível.** Rodada com rc=0 cujo stderr traz `Reverting to prior backup` (NOTICE, visível no
+  nível padrão do rclone) loga `[BISYNC_AUTORESYNC] resumed (última rodada boa)`. O token difere de
+  `recovered`, que é do gate, porque uma retomada transfere e apaga legitimamente. Se a rodada falha, vale o `[BISYNC_FAIL]`.
 - **Sem double-signal com o watchdog (brief:S3).** Auto-recuperação bem-sucedida é
   **silenciosa no notify-send** (só journal), como o reset de degraded de ADR-005 — não
   dispara alerta. O caso divergente/falho permanece degradado e sinaliza pelo caminho
@@ -187,6 +193,7 @@ pytest persistido (regressão), no padrão de `tests/`.
   - depends on: SP-T4
 
 - **SP-T7**: `--recover` (D7), log da retomada, novo ADR, e doc-sync em ADR-019, ADR-022,
+  `specs/spec-orphaned-lock-max-lock.md` (D6: a trava vencida só leva a rc=7 sem `.lst-old`),
   `CLAUDE.md`, playbook e `config/config.yaml.example`. — implements `brief:J1`; serves
   `brief:S1`, `brief:S2`, `brief:S3`, `brief:C1` — acceptance (EARS), com rclone real entre pastas
   locais, processo morto no meio do envio e trava vencida:
