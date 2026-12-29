@@ -1,9 +1,19 @@
 # Spec: auto-recuperação data-safe de rc=7 stale-listings no daemon
 
-- Frozen at: 2026-12-29 (aprovado pelo operador em 2026-12-29: "Sim")
-- Spec version: v3
-- Source: Problem Brief `briefs/auto-resync-gated-rc7-stale-listings.md` v2 — tracker #47, #92
+- Frozen at: 2026-08-27 (frozen after operator approval on 2026-08-27)
+- Spec version: v2
+- Source: Problem Brief `briefs/auto-resync-gated-rc7-stale-listings.md` v1 (FROZEN) — tracker #47
 - Status: FROZEN
+- Amendments:
+  - **v1→v2 (2026-09-08, tracker #86):** o **quê** — falha de EXECUÇÃO do `--resync`
+    real (rc≠0) passa a **liberar** o guard de 1-tentativa (D4) em vez de consumi-lo;
+    o latch fica só para o caso de **divergência** provada. O **porquê** — evidência de
+    campo (incidente `home-bin` 2026-09-07): uma falha transitória do `--resync` real
+    (`connection refused` / 5xx não classificado como `AuthDegradedError`, devolvido
+    como rc cru) latcheava a auto-recuperação **até o restart**, violando `brief:S1`
+    (MTTR ~1 ciclo; o folder ficou 12h+ degradado). Adiciona **D6** + **SP-T6**, corrige
+    §Error handling. **Aprovação:** delegação do operador ("a bola está com você, pode
+    resolver", 2026-09-08); terminal via merge do PR de #86 (o operador executa o merge).
 
 > Sem PRD (rota Brief→Spec decidida com o operador 2026-08-27: feature de 1 job num
 > daemon existente; o "what" já vive no Brief). A traceabilidade cita o Brief por ID
@@ -17,8 +27,7 @@ módulos. É uma exceção restrita adicionada a UMA função existente
 Architecture/Data-model/Interfaces/Tech-choices. Só as decisões de design que os open
 questions do Brief genuinamente exigem, mais o cross-cutting de observabilidade.
 
-**Approach:** `--recover` faz o rclone retomar sozinho da última rodada boa (D7). Quando não há
-essa listagem, vale o gate: dentro do branch `rc != 0` de `bisync_folder`, quando o stderr casa a
+**Approach:** dentro do branch `rc != 0` de `bisync_folder` (F5), quando o stderr casa a
 assinatura stale-listings, o engine tenta uma auto-recuperação **gated por dry-run**:
 prova que `--resync` é união no-op (0 transfers / 0 deletes) e só então reconstrói o
 baseline com o `--resync` real; senão permanece degradado (caminho de hoje). Guard de
@@ -30,7 +39,7 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
 
 - **D1 — Onde a exceção abre: em `sync_engine.bisync_folder`, no branch `rc != 0`, gated por
   assinatura stale-listings.** Só `bisync_folder` tem o cmd + flags + excludes + marker
-  live e git_handling-aware (F3); reconstruir o baseline exige re-invocar EXATAMENTE esse
+  live e git_handling-aware (F3/F5); reconstruir o baseline exige re-invocar EXATAMENTE esse
   cmd. Segue o split do repo "sync_engine faz a mecânica rclone, daemon sinaliza". **NÃO**
   levanta erro tipado ao daemon (diferente de `StuckJobError`/`AuthDegradedError`): a
   recuperação re-invoca o cmd local, então mora onde o cmd é montado — não no daemon.
@@ -53,7 +62,7 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
 - **D4 — Guard de 1-tentativa-por-episódio, in-memory** (resolve open-Q2: retry + "1
   tentativa"). `RcloneEngine` mantém `set[Path]` de markers com auto-recuperação já tentada
   neste episódio. Ao detectar stale-listings: marker no set → **pula** a auto-recuperação
-  (retorna `False`, segue degradado via ADR-005 como hoje); senão → registra o
+  (loga skip, retorna `False`, segue degradado via ADR-005 como hoje); senão → registra o
   marker e tenta. Limpo em QUALQUER sucesso de bisync (o `marker.touch()` existente). Reseta
   no restart (novo processo → set vazio → 1 tentativa fresca; aceito, simétrico ao
   re-avaliar-janela pós-restart de ADR-007). **Retry = mesmo-ciclo** (dry-run + resync rodam
@@ -66,8 +75,7 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   ganha knob (`infra_storm_threshold`, `max_job_runtime_seconds`). Default ON (o ponto é
   reduzir MTTR); opt-out para o operador paranoico ou se a parse do dry-run algum dia se
   provar não-confiável. Validado em `load_config` como os irmãos. Com `false`, o comportamento
-  é o de antes da feature: nem o gate nem o `--recover` (D7) agem, e o abort segue o
-  caminho de erro comum (`BISYNC_FAIL`), sem linha `[BISYNC_AUTORESYNC]`.
+  é exatamente o de hoje (loga `BISYNC_FAIL`, segue degradado).
 
 - **D6 — Falha de EXECUÇÃO do `--resync` real (rc≠0) libera o guard; só divergência o
   mantém latcheado (emenda #86, 2026-09-08).** A evidência de campo (incidente `home-bin`
@@ -89,34 +97,13 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   exceção já aceitava. Fail-safe preservado: nada muda no gate data-safe (dry-run continua
   provando no-op antes de qualquer `--resync` real).
 
-- **D7 — `--recover` na rodada normal de bisync**, quando o kill-switch de D5 está ligado (sem
-  knob novo) e a reserva é a última rodada boa. `bisync_folder` o acrescenta só quando a chamada
-  não leva `--resync`: a primeira sincronização, o gate e o `--dry-run-resync` ficam sem ele.
-  Depois de uma interrupção, o rclone volta à reserva (`.lst-old`) e segue as regras de uma rodada
-  normal, sem `--resync`. Seguem valendo `too many deletes` e a parada por pasta vazia. Sem
-  `--resilient`: nos ensaios, `--recover` sozinho cobriu também a falha de envio de um arquivo.
-  - **Reserva = última rodada boa, provada.** O rclone deixa em `.lst-old` a penúltima, e retomar
-    dela esqueceria a última: um arquivo restaurado poderia ser apagado. Por isso o daemon mantém
-    cópia própria. No começo da rodada, se `.lst` está inteiro (os dois lados listam o mesmo
-    conteúdo), ele vira a cópia; se falta ou foi cortado, vale a cópia feita quando a rodada
-    interrompida começou. A cópia vai para `.lst-old`, e o sucesso da rodada a apaga. Sem cópia que
-    bata e tenha itens, a rodada vai sem `--recover`.
-  - **Sem reserva**, o abort segue rc=7 stale-listings e cai no gate (D2), inalterado.
-  - **Com reserva**, vão ao gate a reserva que sumiu (`cannot find prior`) e a pasta vazia (`Empty …
-    listing`): vazia dos dois lados, ele a recupera; vazia só no disco, reprova, e a rodada normal
-    retoma quando os arquivos voltam. Uma falha de envio não vai ao gate: a rodada seguinte retoma.
-  - **Trava vencida** (ADR-022): deixa de levar a rc=7 quando há reserva.
-
 ### Cross-cutting
 
 - **Observabilidade (brief:S3).** Tag dedicada `[BISYNC_AUTORESYNC]`, greppável, no padrão
   das tags de ADR-012, com os desfechos distintos:
-  `attempted` · `recovered` · `resumed` (D7) · `skipped (divergent …)` ·
-  `skipped (resync real falhou …)`.
+  `attempted` · `recovered` · `skipped (divergent: pre-check reprovou — Nt/Nd)` ·
+  `skipped (already attempted this episode)` · `skipped (disabled)`.
   `journalctl --user -u drive-sync --grep "BISYNC_AUTORESYNC"` dá o dispatch.
-- **Retomada visível.** Rodada com rc=0 cujo stderr traz `Reverting to prior backup` (NOTICE, visível no
-  nível padrão do rclone) loga `[BISYNC_AUTORESYNC] resumed (última rodada boa)`. O token difere de
-  `recovered`, que é do gate, porque uma retomada transfere e apaga legitimamente. Se a rodada falha, vale o `[BISYNC_FAIL]`.
 - **Sem double-signal com o watchdog (brief:S3).** Auto-recuperação bem-sucedida é
   **silenciosa no notify-send** (só journal), como o reset de degraded de ADR-005 — não
   dispara alerta. O caso divergente/falho permanece degradado e sinaliza pelo caminho
@@ -195,27 +182,11 @@ pytest persistido (regressão), no padrão de `tests/`.
     manter o guard latcheado no episódio (anti-thrash D4 preservado)." (D4)
   - depends on: SP-T4
 
-- **SP-T7**: `--recover` (D7), log da retomada, novo ADR, e doc-sync em ADR-019, ADR-022,
-  `specs/spec-orphaned-lock-max-lock.md` (D6: a trava vencida só leva a rc=7 sem `.lst-old`),
-  `CLAUDE.md`, playbook e `config/config.yaml.example`. — implements `brief:J1`; serves
-  `brief:S1`, `brief:S2`, `brief:S3`, `brief:C1` — acceptance (EARS), com rclone real entre pastas
-  locais, processo morto no meio do envio e trava vencida:
-  - "WHEN há rodada boa anterior, o SISTEMA SHALL retomar a pasta na rodada seguinte sem
-    `--resync`, um arquivo apagado do disco no intervalo SHALL sumir do remoto, e o journal SHALL
-    registrar a retomada."
-  - "IF o disco perdeu mais da metade dos arquivos ou ficou vazio, THEN o SISTEMA SHALL NOT
-    apagar nada no remoto."
-  - "WHEN um arquivo apagado e sincronizado antes do corte é restaurado depois dele, em qualquer
-    dos lados, o SISTEMA SHALL mantê-lo nos dois lados."
-  - "IF o marker do par não registra a reserva, THEN o comando SHALL NOT conter `--recover`."
-  - "WHERE `auto_resync_stale_listings: false`, o comando SHALL NOT conter `--recover`."
-  - depends on: SP-T3
-
 ## Coverage check (cada item in-scope → ≥1 task)
 
-- `brief:J1` (retomar sozinho) → SP-T4 (sem registro) + SP-T7 (com registro)
-- `brief:S1` (MTTR benigno → ~1 ciclo) → SP-T4 (acceptance 1) + SP-T6 (não regride sob falha transitória do resync real) + SP-T7 (acceptance 1)
-- `brief:S2` (nenhuma perda fora das regras) → SP-T4 (acceptance 2) + SP-T7 (acceptances 1 e 2)
+- `brief:J1` (auto-curar gated) → SP-T4
+- `brief:S1` (MTTR benigno → ~1 ciclo) → SP-T4 (acceptance 1) + SP-T6 (não regride sob falha transitória do resync real — emenda #86)
+- `brief:S2` (ZERO auto-recuperação em divergência) → SP-T4 (acceptance 2)
 - `brief:S3` (observabilidade + sem double-signal) → SP-T4 (tag) + SP-T5 (playbook)
 - `brief:C1` (exceção restrita/fail-safe) → SP-T3 (kill-switch) + SP-T4 (fail-safe: falha→degradado)
 - `brief:C2` (data-safety pela união) → SP-T1 (parse) + SP-T4 (acceptance 2)

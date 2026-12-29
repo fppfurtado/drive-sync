@@ -17,19 +17,12 @@ import hashlib
 import logging
 import os
 import re
-import shutil
 import time
 from collections import deque
 from pathlib import Path
 
 from .config import AppConfig, FolderConfig
 from .exclude_presets import default_excludes_for_code
-from .listing_diff import (
-    Divergence,
-    ListingParseError,
-    compare_listings,
-    parse_listing,
-)
 
 log = logging.getLogger(__name__)
 
@@ -37,10 +30,6 @@ log = logging.getLogger(__name__)
 # zera os tokens cached quando ≥2 instâncias rclone init-ializam em paralelo
 # (rclone#7381, ADR-001). Pode ser removido se o backend migrar para lib/oauthutil.
 _rclone_lock = asyncio.Lock()
-
-# Foto dos `.lst` tirada DENTRO do lock, ao começar o bisync corrente: outro folder
-# pode concluir enquanto este espera a vez. Vale até o próximo `await` do chamador.
-_listings_at_start: dict[Path, int] = {}
 
 # #61 / SP-T7 (J4): força o campo `2fa` do backend protondrive a vazio em TODA
 # invocação rclone. Um `2fa` estático persistido no rclone.conf é inútil no cold
@@ -313,14 +302,6 @@ _STALE_LISTINGS_RE = re.compile(
 )
 
 
-# Aviso (NOTICE, no stderr) de que `--recover` voltou à listagem da última rodada
-# boa (ADR-024, #92).
-_NEEDS_GATE_RE = re.compile(
-    r"cannot find prior Path1 or Path2 listings|Empty (?:prior|current) Path[12] listing"
-)
-_RESUMED_RE = re.compile(r"Reverting to prior backup")
-
-
 def _is_stale_listings(stderr: str) -> bool:
     """True se o stderr do rclone indica o abort stale-listings (baseline `.lst` morto).
 
@@ -411,102 +392,6 @@ def _state_marker_for(local: Path, remote: str) -> Path:
     return _bisync_state_dir() / f"drive-sync.{key}.initialized"
 
 
-# Prefixo, no marker, do nome que o rclone deu às listagens do par (ADR-024). Marker
-# sem ele (vazio, de versão anterior) não autoriza `--recover`.
-_PAIR_PREFIX = "pair="
-
-
-def _listing_mtimes() -> dict[Path, int]:
-    """Instante de gravação de cada `.lst` do cache de bisync."""
-    out: dict[Path, int] = {}
-    for p in _bisync_state_dir().glob("*.path[12].lst"):
-        try:
-            out[p] = p.stat().st_mtime_ns
-        except FileNotFoundError:
-            continue
-    return out
-
-
-def _learn_pair() -> str | None:
-    """Nome das listagens da rodada que acabou de concluir, ou None.
-
-    O nome depende da versão do rclone, então o par é o único que mudou desde o
-    começo da rodada.
-    """
-    changed = sorted(
-        p.name for p, m in _listing_mtimes().items() if _listings_at_start.get(p) != m
-    )
-    if len(changed) != 2:
-        return None
-    pair = changed[0].removesuffix(".path1.lst")
-    return pair if changed == [f"{pair}.path1.lst", f"{pair}.path2.lst"] else None
-
-
-def _own_copies(marker: Path) -> list[Path]:
-    """Cópia, só do daemon, da última rodada boa. Existe enquanto uma rodada não conclui."""
-    return [marker.with_suffix(f".good{side}") for side in (1, 2)]
-
-
-def _drop_own_copies(marker: Path) -> None:
-    for own in _own_copies(marker):
-        own.unlink(missing_ok=True)
-
-
-def _intact(pair: list[Path]) -> Divergence | None:
-    """Comparação do par se as listagens estão inteiras, senão None.
-
-    Depois de uma rodada boa os dois lados listam o mesmo conteúdo; listagem
-    cortada no meio da gravação, ou de rodadas diferentes, não bate.
-    """
-    try:
-        found = compare_listings(parse_listing(pair[0]), parse_listing(pair[1]))
-    except ListingParseError:
-        return None
-    return found if found.is_noop else None
-
-
-def _copy_pair(src: list[Path], dst: list[Path]) -> None:
-    staged = [d.with_name(d.name + ".tmp") for d in dst]
-    for s, tmp in zip(src, staged):
-        shutil.copy2(s, tmp)
-    for tmp, d in zip(staged, dst):
-        os.replace(tmp, d)
-
-
-def _prepare_reserve(marker: Path) -> bool:
-    """Faz `.lst-old` ser a última rodada boa, antes da rodada (ADR-024).
-
-    O rclone deixa ali a PENÚLTIMA; retomar dela esqueceria a última e poderia
-    apagar um arquivo restaurado. Se `.lst` está inteiro, ele é a última boa e vira
-    a cópia do daemon; se falta ou foi cortado, vale a cópia feita quando a rodada
-    interrompida começou. O sucesso apaga a cópia, então ela nunca é de antes da
-    última rodada boa. Na dúvida (sem nome do par, cópia ausente ou que não bate,
-    listagem sem itens, erro de disco) → False, e a rodada vai sem `--recover`.
-    """
-    try:
-        text = marker.read_text(encoding="utf-8", errors="replace").strip()
-        if not text.startswith(_PAIR_PREFIX):
-            return False
-        pair = _bisync_state_dir() / text.removeprefix(_PAIR_PREFIX)
-        current = [Path(f"{pair}.path{side}.lst") for side in (1, 2)]
-        own = _own_copies(marker)
-        state = _intact(current)
-        torn = state is None
-        if torn:
-            state = _intact(own)
-        else:
-            _copy_pair(current, own)
-        if state is None or not state.identical:
-            return False
-        _copy_pair(own, [Path(f"{lst}-old") for lst in current])
-        if torn:
-            for lst in current:
-                lst.unlink(missing_ok=True)
-        return True
-    except OSError:
-        return False
-
-
 def remote_uri_for(folder: FolderConfig, app: AppConfig, sub: str | None = None) -> str:
     """Monta a URI rclone: `<remote>:<root>/<subpath>[/<extra>]`."""
     parts = [app.rclone.remote_root, folder.remote_subpath]
@@ -532,9 +417,6 @@ async def _run(cmd: list[str], timeout: float | None = None) -> tuple[int, str, 
     """
     log.debug("Executando: %s", " ".join(cmd))
     async with _rclone_lock:
-        if "bisync" in cmd:
-            _listings_at_start.clear()
-            _listings_at_start.update(_listing_mtimes())
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
@@ -702,7 +584,7 @@ class RcloneEngine:
         remote: str,
         extra_excludes: list[str] | None = None,
     ) -> list[str]:
-        """Monta o cmd de bisync do par (SEM `--resync`/`--recover`/`--dry-run`).
+        """Monta o cmd de bisync do par (SEM `--resync`/`--dry-run`).
 
         Fonte ÚNICA dos flags/excludes do bisync. Extraído de `bisync_folder`
         (#94) para que o diagnóstico `--dry-run-resync` rode com exatamente os
@@ -770,22 +652,12 @@ class RcloneEngine:
 
         cmd = self.build_bisync_cmd(folder, local, remote, extra_excludes)
 
-        # `cmd` fica sem `--resync`/`--recover`: é também a base dos comandos do gate.
-        round_cmd = cmd
+        # Primeira execução: precisa de --resync.
         if not marker.exists():
-            # Primeira execução: precisa de --resync.
             log.info("[%s] Primeira sincronização — executando --resync.", folder.name)
-            round_cmd = cmd + ["--resync"]
-        elif (
-            self.app.rclone.auto_resync_stale_listings
-            and await asyncio.to_thread(_prepare_reserve, marker)
-        ):
-            # Depois de uma interrupção, retoma da última rodada boa pelas regras de
-            # uma rodada normal (ADR-024). Sem reserva, o abort cai no gate abaixo.
-            round_cmd = cmd + ["--recover"]
-        can_resume = "--recover" in round_cmd
+            cmd += ["--resync"]
 
-        rc, _out, err = await _run(round_cmd, timeout=timeout)
+        rc, _out, err = await _run(cmd, timeout=timeout)
         if rc != 0:
             summary, path = _capture_stderr("bisync", folder.name, err)
             log.error(
@@ -817,9 +689,6 @@ class RcloneEngine:
             if (
                 self.app.rclone.auto_resync_stale_listings
                 and _is_stale_listings(err)
-                # Com reserva, a próxima rodada retoma sozinha de uma falha de envio.
-                # Reserva que sumiu e pasta vazia não: essas ainda vão ao gate.
-                and (not can_resume or _NEEDS_GATE_RE.search(err))
                 and marker not in self._autoresync_attempted
             ):
                 self._autoresync_attempted.add(marker)
@@ -853,17 +722,8 @@ class RcloneEngine:
                 # Recuperado — cai no tail de sucesso abaixo.
             else:
                 return False
-        elif _RESUMED_RE.search(err):
-            log.info(
-                "[%s] [BISYNC_AUTORESYNC] resumed (última rodada boa)", folder.name
-            )
 
-        pair = _learn_pair()
-        if pair:
-            marker.write_text(f"{_PAIR_PREFIX}{pair}\n", encoding="utf-8")
-        else:
-            marker.touch()
-        _drop_own_copies(marker)
+        marker.touch()
         self._autoresync_attempted.discard(marker)
         log.info("[%s] bisync concluído com sucesso.", folder.name)
         return True

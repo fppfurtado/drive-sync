@@ -5,7 +5,7 @@ com EXATAMENTE os flags que o daemon usaria — transcrevê-los à mão daria um
 veredito que não corresponde ao que o daemon faz (o gap que #94 cura).
 
 O extract é refactor puro; estes testes pinam isso: o cmd que `bisync_folder`
-efetivamente executa é o do builder (mais `--resync` no first-run ou `--recover` na rodada normal).
+efetivamente executa é o do builder (mais `--resync` apenas no first-run).
 """
 from __future__ import annotations
 
@@ -25,12 +25,7 @@ from drive_sync.config import (
     RcloneConfig,
     WatcherConfig,
 )
-from drive_sync.sync_engine import (
-    _PAIR_PREFIX,
-    RcloneEngine,
-    _state_marker_for,
-    remote_uri_for,
-)
+from drive_sync.sync_engine import RcloneEngine, _state_marker_for, remote_uri_for
 
 
 def _app(max_lock_seconds: int = 3600) -> AppConfig:
@@ -65,12 +60,7 @@ async def _executed_cmd(app: AppConfig, folder: FolderConfig, first_run: bool):
     if first_run:
         marker.unlink(missing_ok=True)
     else:
-        marker.write_text(f"{_PAIR_PREFIX}par\n")
-        for side in (1, 2):
-            (marker.parent / f"par.path{side}.lst").write_text(
-                "# bisync listing v1 from 2026-01-01T00:00:00+0000\n"
-                '- 1 - - 2026-01-01T00:00:00.000000000+0000 "f"\n'
-            )
+        marker.touch()
 
     captured: list[list[str]] = []
 
@@ -86,11 +76,11 @@ async def _executed_cmd(app: AppConfig, folder: FolderConfig, first_run: bool):
 
 
 @pytest.mark.asyncio
-async def test_normal_round_appends_recover_and_nothing_else(tmp_path):
+async def test_executed_cmd_matches_builder(tmp_path):
     app, folder = _app(), _folder(tmp_path)
     remote = remote_uri_for(folder, app)
     expected = RcloneEngine(app).build_bisync_cmd(folder, folder.local_path, remote)
-    assert await _executed_cmd(app, folder, first_run=False) == expected + ["--recover"]
+    assert await _executed_cmd(app, folder, first_run=False) == expected
 
 
 @pytest.mark.asyncio

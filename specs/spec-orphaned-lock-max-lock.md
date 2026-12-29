@@ -4,7 +4,7 @@
 - Spec version: v2
 - Source: Problem Brief `briefs/orphaned-bisync-lock-recovery.md` v2 (FROZEN) — tracker #88
 - Status: FROZEN
-- Relation: **Extends (not amends)** `specs/spec-autoresync-rc7-stale-listings.md` (FROZEN) — comportamento NOVO e distinto (expiração preventiva de lock via flag nativa) sobre a MESMA superfície de montagem de cmd de `bisync_folder`. Esta feature não altera a recuperação daquele Spec; a flag `--max-lock` é herdada pelas invocações de `--resync`/dry-run daquele branch apenas por serem montadas pelo builder base comum (D4) — nenhuma decisão do rc7 Spec muda por causa dela. Ambos são braços-código da família de recovery (Brief-pai `briefs/recovery-safety-abort-bisync.md`). **A relação com o rc7 é agora também de COMPOSIÇÃO em runtime** (D6): expirar o lock desemboca num rc=7 que aquele Spec recupera.
+- Relation: **Extends (not amends)** `specs/spec-autoresync-rc7-stale-listings.md` (v2, FROZEN) — comportamento NOVO e distinto (expiração preventiva de lock via flag nativa) sobre a MESMA superfície de montagem de cmd de `bisync_folder`. A LÓGICA do branch `rc != 0` de recuperação daquele Spec fica byte-intacta; a flag `--max-lock` é herdada pelas invocações de `--resync`/dry-run daquele branch apenas por serem montadas pelo builder base comum (D4) — o rc7 Spec NÃO é re-congelado nem re-versionado (nenhuma decisão dele muda). Ambos são braços-código da família de recovery (Brief-pai `briefs/recovery-safety-abort-bisync.md`). **A relação com o rc7 é agora também de COMPOSIÇÃO em runtime** (D6): expirar o lock desemboca num rc=7 que aquele Spec recupera.
 - Amendments:
   - **v1→v2 (2026-09-10, tracker #88 — diagnóstico `debug`):** o **quê** — corrige o modelo de mecanismo (Approach, D1, D5) e adiciona **D6** (composição-com-rc7 + dependência de `auto_resync_stale_listings` + migração one-time); reescreve S1, a acceptance de SP-T3 e o coverage; adiciona **SP-T5** (migração). O **porquê** — o teste comportamental de SP-T3 refutou a v1: `--max-lock` é **prevenção write-time** (a expiração é governada pelo `TimeExpires` GRAVADO no lock, não pelo flag do leitor), e ultrapassar um lock expirado **deleta as listings → rc=7 stale-listings**, não um proceed limpo. Recuperação real = compor com ADR-019 (brief:F9). Absorve o Brief v2 (F9/F10). **Aprovação:** instrução do operador sobre o rascunho renderizado (2026-09-10).
 
@@ -27,7 +27,7 @@ observado ao vivo — logo um run legítimo longo segue protegido) e, quando o d
 renovar e **expira `<dur>` após a última renovação**. A recuperação do estado resultante NÃO é um proceed
 limpo: ao ultrapassar um lock expirado, o rclone **remove o lock E deleta as listings**, abortando `rc=7
 stale-listings` (brief:F9) — que o braço rc=7 (ADR-019, Spec estendido) então recupera de forma data-safe
-(dry-run prova união no-op → `--resync` real; divergência → degradado). Com reserva da última rodada boa, `--recover` conclui a rodada sem rc=7 (ADR-024). Assim a feature **COMPÕE** com o
+(dry-run prova união no-op → `--resync` real; divergência → degradado). Assim a feature **COMPÕE** com o
 rc7 (D6): `--max-lock` converte o wedge permanente rc=1 num rc=7 auto-recuperável no caso benigno. Nenhum
 código de detecção de liveness custom. O daemon fica quase intocado (só a flag no cmd); a sinalização
 degraded (ADR-005/watchdog) permanece como backstop para a janela `<dur>` até a expiração, para o caso
@@ -62,13 +62,12 @@ divergente, e para o caso (raro) de um bisync concorrente genuíno legítimo.
 - **D5 — Sem código de auto-cura NOVO no daemon; a expiração é do backend e a recuperação é do braço
   rc7 existente.** Não há branch novo de recuperação neste Spec: a flag só muda o write-time do lock; o
   fluxo normal de retry (watcher + periodic full-sync) re-tenta o par a cada ciclo, e a primeira tentativa
-  após a expiração retoma da reserva (ADR-024) ou, sem ela, cai em `rc=7 stale-listings` (brief:F9), tratado pelo branch `rc != 0` já existente
+  após a expiração cai em `rc=7 stale-listings` (brief:F9), tratado pelo branch `rc != 0` já existente
   (ADR-019). Menor superfície de código; nenhuma lógica de lock custom.
 
 - **D6 — A recuperação COMPÕE com o rc7; dependência dura de `auto_resync_stale_listings`; migração
   one-time (absorve brief:F9/F10).** Consequências do modelo corrigido:
-  - **Composição:** com reserva, `--recover` conclui a rodada que ultrapassa o lock
-    vencido (ADR-024). Sem ele, expirar o lock não recupera sozinho — desemboca num rc=7 (o rclone deleta as
+  - **Composição:** expirar o lock não recupera sozinho — desemboca num rc=7 (o rclone deleta as
     listings ao ultrapassar o lock expirado). O sucesso vem do braço ADR-019 (dry-run no-op → `--resync`).
     Logo esta feature tem **dependência dura de `rclone.auto_resync_stale_listings=true`**: com ele
     `false`, `--max-lock` converte o wedge rc=1 num wedge rc=7 (ainda degradado) — melhora parcial

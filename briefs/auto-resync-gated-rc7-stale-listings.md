@@ -1,11 +1,12 @@
 # Problem Brief: auto-recuperação data-safe de rc=7 stale-listings no daemon
 
-- Frozen at: 2026-12-29 (aprovado pelo operador em 2026-12-29: "Sim")
+- Frozen at: 2026-08-27 (frozen after operator decision on the central risk fork — pre-check posture = dry-run gated, 2026-08-27)
 - Mode: verifiable
 - Distilled from dossier: auto-resync-gated-rc7-stale-listings (`.throughline/dossiers/`)
-- Brief version: v2
+- Brief version: v1
 - Status: FROZEN
 - Parent frame: `briefs/recovery-safety-abort-bisync.md` (v1) — este Brief é o braço de CÓDIGO (daemon) da mesma família de recovery; o pai cobre o playbook MANUAL (J1) e defere a auto-recuperação de rc=1 (seu N2) com `Trigger-source: #47`. Este Brief é esse #47.
+- Amendments: none
 
 ## Problem statement
 Uma queda de rede no meio de um `rclone bisync` longo destrói o estado de listagem (`.lst`) do bisync —
@@ -18,11 +19,10 @@ coincidem) — auto-recuperável sem violar o espírito de "nunca auto-recuperar
 que a segurança do dado seja provada antes de agir.
 
 ## Jobs in scope
-- J1: Quando uma interrupção (queda de rede, processo morto, falha de envio) derrubar o estado de
-  sincronização de uma pasta, retomá-la sozinho em vez de deixá-la parada até um conserto manual:
-  - **com registro da última rodada boa:** a partir dele, pelas regras de uma sincronização normal (exclusão
-    se propaga; se os dois lados mudaram, vence o mais novo);
-  - **sem registro:** só com a prova de que reconstruir o estado não altera dado (C2).
+- J1: Quando o daemon classificar um abort do tipo stale-listings **E** provar, por um pre-check
+  data-safe, que a recuperação não altera dado, auto-curar a pasta (reconstruir o baseline de listagem via
+  o mecanismo de recuperação live-flags do próprio daemon) em vez de permanecer degradado — reduzindo o
+  tempo-até-recuperação do caso benigno de horas/dias para ~1 ciclo.
 
 ## Non-goals (explicitly out of scope)
 - N1: Auto-recuperação do abort too-many-deletes (remoção legítima em massa >50%) — bare scope-boundary
@@ -39,12 +39,12 @@ que a segurança do dado seja provada antes de agir.
   sibling. Bare scope-boundary.
 
 ## Constraints
-- C1: **Preservar o ESPÍRITO do invariante "erros de bisync não auto-recuperam": nunca agir por adivinhação.**
-  Só se retoma com registro da última rodada boa ou com a prova de C2; no resto, a pasta fica parada e
-  sinalizada. As paradas de proteção continuam valendo depois de uma interrupção: exclusão de mais da metade
-  dos arquivos e pasta vazia. Fonte: recomendação do agente; escolha e risco delegados pelo operador em
-  2026-12-29 ("Delego").
-- C2: **Sem registro da última rodada boa, data-safety informada pela semântica de UNIÃO da recuperação (F2).** A operação de recuperação
+- C1: **Preservar o ESPÍRITO do invariante "erros de bisync não auto-recuperam".** A exceção é RESTRITA e
+  fail-safe: auto-recupera SÓ quando o pre-check prova data-safety; em qualquer outro caso (pre-check não
+  passa, ou a recuperação falha) permanece degradado e sinaliza. Existe precedente no repo: uma exceção
+  igualmente restrita, gated-por-probe, já foi aberta ao mesmo invariante para flakiness transitória de
+  provedor — este Brief segue a mesma forma.
+- C2: **Data-safety informada pela semântica de UNIÃO da recuperação (F2).** A operação de recuperação
   (`--resync`) é uma união: itens presentes só no lado remoto são copiados de volta ao local. Uma
   recuperação indevida portanto **RESSUSCITA conteúdo deletado** — não é neutra. O pre-check tem de provar
   que a união é um no-op (0 transferências, 0 deleções) ANTES de agir; um proxy raso que não veja
@@ -55,15 +55,12 @@ que a segurança do dado seja provada antes de agir.
   materialmente (ex.: comparação de hash item-a-item da árvore inteira).
 
 ## Success criteria
-- S1: O tempo-até-recuperação cai de horas/dias para ~1 ciclo depois que a causa passa. — verifiable: dada
-  uma rodada interrompida, a pasta retoma sem intervenção manual (a) quando há registro da última rodada boa,
-  com ou sem mudança no disco no intervalo, e (b) sem registro, quando as árvores coincidem.
-- S2: Nenhuma perda fora das regras da sincronização normal. — verifiable: (a) com registro, exclusão feita
-  no intervalo se propaga, e exclusão de mais da metade ou pasta vazia param a pasta sem apagar nada; (b) sem
-  registro, se a união não é no-op, nada é transferido nem apagado, e a pasta segue degradada + sinalizada.
-  Limite aceito: o que subiu na rodada cortada não está no registro, então desfazê-lo no disco antes da
-  seguinte não vale: arquivo apagado volta, e versão antiga restaurada com a data original perde para a que
-  subiu.
+- S1: O tempo-até-recuperação do caso stale-listings benigno cai de horas/dias para ~1 ciclo. — verifiable:
+  dado um estado `.lst` destruído com as árvores local/remoto coincidentes, o daemon retoma a pasta com
+  sucesso dentro de 1 ciclo, sem intervenção manual.
+- S2: ZERO auto-recuperação em qualquer caso genuinamente divergente. — verifiable: dado um estado onde a
+  união NÃO é no-op (o lado remoto tem itens ausentes no local, ou vice-versa), o pre-check reprova e a
+  pasta permanece degradada + sinalizada; nenhuma transferência/deleção é disparada pela auto-recuperação.
 - S3: Observabilidade house-style. — verifiable: o dispatch da auto-recuperação (tentada / bem-sucedida /
   reprovada-no-pre-check) é greppável no journal com tag dedicada, no padrão das tags de erro existentes;
   sem double-signal indevido com o watchdog externo.
@@ -82,11 +79,10 @@ que a segurança do dado seja provada antes de agir.
 - F4: O safety-check do rclone compara o scan atual de Path1 contra o baseline `.lst`; enquanto o baseline
   não for reconstruído (via resync), o abort persiste — deletar só cópias stale de um lado não resolve. —
   basis: retrieved (Brief-pai F4, 2026-08-26).
-- F5: O rclone tem um modo próprio de retomada (`--recover`), que volta a uma listagem de reserva
-  depois de uma interrupção. Ensaios: retomou e propagou a exclusão feita no intervalo (pastas locais e pasta
-  descartável no Proton); manteve as paradas de C1 (pastas locais). Sem reserva, não ajuda; e a que ele guarda é a
-  da penúltima rodada boa, não a da última. — basis: retrieved (documentação do rclone e ensaios v1.76.1, #92,
-  2026-12-29).
+- F5: Hoje o caminho de erro do bisync (`sync_engine.py:~438-448`) retorna falha em qualquer rc≠0 e
+  **deliberadamente NÃO** invoca `--resync` automático — o comentário no código documenta o invariante
+  ("não invocamos automaticamente para não causar perda de dados"). A exceção deste Brief é aberta
+  exatamente aqui. — basis: retrieved (código, 2026-08-27).
 - F6: Incidente-instância: folder grande (~105k arquivos), queda de rede mid-bisync, travado ~38h até
   `--resync` manual; a recuperação manual transferiu 0 B e fez 0 deleções (o caso benigno que este Brief
   auto-cura). — basis: retrieved (incidente drive-sync 2026-08-22/24).
@@ -96,9 +92,6 @@ que a segurança do dado seja provada antes de agir.
   retrieved (ADR-016, 2026-08-27).
 
 ## Deliberate exclusions (from the dossier)
-- Aceitar, sem registro, a divergência "arquivo existe só no disco" — não adotada agora: com a retomada,
-  sobra só a pasta que perdeu o registro da última rodada boa. Reabre quando uma pasta com a retomada ligada
-  for reprovada no pre-check só por arquivos a mais no disco. — recomendação do agente, 2026-12-29.
 - Candidato de pre-check "comparação top-level de árvores" (a direção original do item de tracker) —
   carried-narrowed → NÃO adotado como o gate: é um PROXY raso que deixa passar divergência aninhada,
   violando C2 (S2). Sobrevive apenas como otimização possível (early-reject barato antes do pre-check
@@ -120,5 +113,9 @@ que a segurança do dado seja provada antes de agir.
   existente; a tag de journal. Nenhuma reabre a postura de risco (settled).
 
 ## Open questions carried forward
+- Design/Spec: o dry-run de recuperação deve rodar como um passo dedicado do pre-check, ou o daemon
+  interpreta a saída da própria tentativa de recuperação? (afeta reentrância e custo — 1 vs 2 passadas de
+  listagem.)
+- Design/Spec: retry imediato no mesmo ciclo pós-prova, ou marca-e-deixa o próximo ciclo executar?
 - Ao fechar o build: reavaliar se o item de doc do invariante (sibling N4) é satisfeito por ponteiro, e
   re-firar o `Trigger-source` do N2 do Brief-pai (rc=1) agora que J1 existe.

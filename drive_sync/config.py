@@ -446,7 +446,6 @@ class RcloneConfig:
     # true (default) = quando um bisync aborta stale-listings E um dry-run prova que
     # o --resync é união no-op, o daemon auto-recupera; false = comportamento legado
     # (loga BISYNC_FAIL, permanece degradado, recovery manual pelo playbook).
-    # Governa também a retomada da última rodada boa via `--recover` (ADR-024).
     auto_resync_stale_listings: bool = True
     # #88 / ADR-022: idade (segundos) além da qual um lock de bisync órfão é
     # considerado expirado (rclone --max-lock). Um lock cujo dono morreu deixa de
