@@ -57,7 +57,9 @@ rclone lsl proton:Sync/ > ~/.local/state/drive-sync/snapshots/pre-recovery-$(dat
 
 ## Recuperação rc=7 — stale-listings (benigno)
 
-> **Desde [ADR-019](../decisions/ADR-019-auto-resync-gated-rc7-stale-listings.md) (#47) o caso benigno auto-recupera.** Com `rclone.auto_resync_stale_listings: true` (default), o daemon roda `--resync --dry-run` ao detectar stale-listings e, **se** provar união no-op (as duas árvores batem), reconstrói o baseline sozinho — sem este procedimento manual. Confirme com `journalctl --user -u drive-sync --grep "BISYNC_AUTORESYNC"` (`recovered`). Este procedimento manual é o **fallback** para quando o auto-resync **não** agiu: kill-switch off (`skipped (disabled)`), divergência real detectada pelo dry-run (`skipped (divergent…)`), ou o resync auto falhou. No caso divergente, o auto-resync se recusa **por design** (data-safety) — trate como o [caso rc=1](#recuperação-rc1--too-many-deletes-perigoso): decida a direção conscientemente antes de forçar.
+> **Antes de tudo, o daemon tenta retomar da última rodada boa ([ADR-024](../decisions/ADR-024-retomar-ultima-rodada-boa.md)).** Quando existe `<prefixo-do-par>.path1.lst-old`, uma interrupção se resolve no ciclo seguinte, sem `--resync`, e o journal mostra `[BISYNC_AUTORESYNC] resumed`. Chegar a esta seção significa que o registro não existia, que a pasta está vazia no disco ou que o kill-switch está desligado. **Pasta vazia:** devolva os arquivos (ex.: monte o volume) e o daemon retoma sozinho; não rode `--resync`.
+>
+> **Desde [ADR-019](../decisions/ADR-019-auto-resync-gated-rc7-stale-listings.md) (#47) o caso benigno auto-recupera.** Com `rclone.auto_resync_stale_listings: true` (default), o daemon roda `--resync --dry-run` ao detectar stale-listings e, **se** provar união no-op (as duas árvores batem), reconstrói o baseline sozinho — sem este procedimento manual. Confirme com `journalctl --user -u drive-sync --grep "BISYNC_AUTORESYNC"` (`recovered`). Este procedimento manual é o **fallback** para quando o auto-resync **não** agiu: kill-switch off (só `[BISYNC_FAIL]`, sem linha `[BISYNC_AUTORESYNC]`), divergência real detectada pelo dry-run (`skipped (divergent…)`), ou o resync auto falhou. No caso divergente, o auto-resync se recusa **por design** (data-safety) — trate como o [caso rc=1](#recuperação-rc1--too-many-deletes-perigoso): decida a direção conscientemente antes de forçar.
 
 O estado `.lst` morreu, mas os dados locais e remotos estão intactos. Recuperação = reconstruir o baseline.
 
@@ -106,7 +108,8 @@ dados e listings `.lst` intactos, é só um guard de concorrência preso.
 
 > **Desde [ADR-022](../decisions/ADR-022-orphaned-lock-max-lock.md) (#88) o caso comum auto-expira.**
 > Com `rclone.max_lock_seconds` > 0 (default 3600s/1h), todo lock escrito pelo daemon expira
-> automaticamente `<dur>` após a última renovação quando o dono morre — o próximo ciclo desemboca em
+> automaticamente `<dur>` após a última renovação quando o dono morre — o próximo ciclo retoma da última
+> rodada boa (`resumed`, ADR-024) ou, sem esse registro, desemboca em
 > `rc=7 stale-listings` (ver [Seção rc=7](#recuperação-rc7--stale-listings-benigno)), que o auto-resync
 > de ADR-019 recupera sozinho no caso benigno. Confirme com `journalctl --user -u drive-sync --grep
 > "BISYNC_AUTORESYNC"` (`recovered`).

@@ -67,7 +67,8 @@ divergente, e para o caso (raro) de um bisync concorrente genuíno legítimo.
 
 - **D6 — A recuperação COMPÕE com o rc7; dependência dura de `auto_resync_stale_listings`; migração
   one-time (absorve brief:F9/F10).** Consequências do modelo corrigido:
-  - **Composição:** expirar o lock não recupera sozinho — desemboca num rc=7 (o rclone deleta as
+  - **Composição:** com `.lst-old` presente, `--recover` conclui a rodada que ultrapassa o lock
+    vencido (ADR-024). Sem ele, expirar o lock não recupera sozinho — desemboca num rc=7 (o rclone deleta as
     listings ao ultrapassar o lock expirado). O sucesso vem do braço ADR-019 (dry-run no-op → `--resync`).
     Logo esta feature tem **dependência dura de `rclone.auto_resync_stale_listings=true`**: com ele
     `false`, `--max-lock` converte o wedge rc=1 num wedge rc=7 (ainda degradado) — melhora parcial

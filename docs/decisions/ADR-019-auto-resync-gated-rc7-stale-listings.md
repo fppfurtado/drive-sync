@@ -3,6 +3,9 @@
 **Data:** 2026-08-27
 **Status:** Aceito
 
+> Desde o [ADR-024](ADR-024-retomar-ultima-rodada-boa.md), este gate só atua quando não há registro da última
+> rodada boa (`.lst-old`). Com ele, o rclone retoma sozinho, sem `--resync`.
+
 ## Origem
 
 - **Incidentes-instância (2×):** 2026-08-22/24 (`archive`, travado ~38h) e 2026-08-27 (`library`,

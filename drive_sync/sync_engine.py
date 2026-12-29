@@ -302,6 +302,11 @@ _STALE_LISTINGS_RE = re.compile(
 )
 
 
+# Aviso (NOTICE, no stderr) de que `--recover` voltou à listagem da última rodada
+# boa (ADR-024, #92).
+_RESUMED_RE = re.compile(r"Reverting to prior backup")
+
+
 def _is_stale_listings(stderr: str) -> bool:
     """True se o stderr do rclone indica o abort stale-listings (baseline `.lst` morto).
 
@@ -652,12 +657,18 @@ class RcloneEngine:
 
         cmd = self.build_bisync_cmd(folder, local, remote, extra_excludes)
 
-        # Primeira execução: precisa de --resync.
+        # `cmd` fica sem `--resync`/`--recover`: é também a base dos comandos do gate.
+        round_cmd = cmd
         if not marker.exists():
+            # Primeira execução: precisa de --resync.
             log.info("[%s] Primeira sincronização — executando --resync.", folder.name)
-            cmd += ["--resync"]
+            round_cmd = cmd + ["--resync"]
+        elif self.app.rclone.auto_resync_stale_listings:
+            # Depois de uma interrupção, retoma da última rodada boa pelas regras de
+            # uma rodada normal (ADR-024). Sem `.lst-old`, o abort cai no gate abaixo.
+            round_cmd = cmd + ["--recover"]
 
-        rc, _out, err = await _run(cmd, timeout=timeout)
+        rc, _out, err = await _run(round_cmd, timeout=timeout)
         if rc != 0:
             summary, path = _capture_stderr("bisync", folder.name, err)
             log.error(
@@ -722,6 +733,10 @@ class RcloneEngine:
                 # Recuperado — cai no tail de sucesso abaixo.
             else:
                 return False
+        elif _RESUMED_RE.search(err):
+            log.info(
+                "[%s] [BISYNC_AUTORESYNC] resumed (última rodada boa)", folder.name
+            )
 
         marker.touch()
         self._autoresync_attempted.discard(marker)
