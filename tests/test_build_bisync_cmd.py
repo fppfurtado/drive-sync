@@ -26,7 +26,7 @@ from drive_sync.config import (
     WatcherConfig,
 )
 from drive_sync.sync_engine import (
-    _RESERVE_OK,
+    _PAIR_PREFIX,
     RcloneEngine,
     _state_marker_for,
     remote_uri_for,
@@ -65,7 +65,9 @@ async def _executed_cmd(app: AppConfig, folder: FolderConfig, first_run: bool):
     if first_run:
         marker.unlink(missing_ok=True)
     else:
-        marker.write_text(_RESERVE_OK)
+        marker.write_text(f"{_PAIR_PREFIX}par\n")
+        for side in (1, 2):
+            (marker.parent / f"par.path{side}.lst-old").write_text('- 1 - - x "f"\n')
 
     captured: list[list[str]] = []
 

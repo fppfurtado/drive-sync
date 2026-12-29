@@ -61,7 +61,9 @@ que a segurança do dado seja provada antes de agir.
 - S2: Nenhuma perda fora das regras da sincronização normal. — verifiable: (a) com registro, exclusão feita
   no intervalo se propaga, e exclusão de mais da metade ou pasta vazia param a pasta sem apagar nada; (b) sem
   registro, se a união não é no-op, nada é transferido nem apagado, e a pasta segue degradada + sinalizada.
-  Limite aceito: arquivo que subiu na rodada cortada e foi apagado do disco antes da seguinte volta ao disco.
+  Limite aceito: o que subiu na rodada cortada não está no registro, então desfazê-lo no disco antes da
+  seguinte não vale: arquivo apagado volta, e versão antiga restaurada com a data original perde para a que
+  subiu.
 - S3: Observabilidade house-style. — verifiable: o dispatch da auto-recuperação (tentada / bem-sucedida /
   reprovada-no-pre-check) é greppável no journal com tag dedicada, no padrão das tags de erro existentes;
   sem double-signal indevido com o watchdog externo.

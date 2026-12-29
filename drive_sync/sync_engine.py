@@ -309,7 +309,9 @@ _STALE_LISTINGS_RE = re.compile(
 
 # Aviso (NOTICE, no stderr) de que `--recover` voltou à listagem da última rodada
 # boa (ADR-024, #92).
-_NO_PRIOR_RE = re.compile(r"cannot find prior Path1 or Path2 listings")
+_NEEDS_GATE_RE = re.compile(
+    r"cannot find prior Path1 or Path2 listings|Empty (?:prior|current) Path[12] listing"
+)
 _RESUMED_RE = re.compile(r"Reverting to prior backup")
 
 
@@ -403,9 +405,9 @@ def _state_marker_for(local: Path, remote: str) -> Path:
     return _bisync_state_dir() / f"drive-sync.{key}.initialized"
 
 
-# Conteúdo do marker quando `.lst-old` é a última rodada boa (ADR-024). Marker sem
-# isso (vazio, de versão anterior) não autoriza `--recover`.
-_RESERVE_OK = "reserve=last-good\n"
+# Prefixo, no marker, do nome que o rclone deu às listagens do par (ADR-024). Marker
+# sem ele (vazio, de versão anterior) não autoriza `--recover`.
+_PAIR_PREFIX = "pair="
 
 
 def _listing_mtimes() -> dict[Path, int]:
@@ -419,31 +421,51 @@ def _listing_mtimes() -> dict[Path, int]:
     return out
 
 
-def _renew_reserve() -> bool:
-    """Faz `.lst-old` espelhar a rodada que acabou de concluir (ADR-024).
+def _learn_pair() -> str | None:
+    """Nome das listagens da rodada que acabou de concluir, ou None.
 
-    O rclone deixa em `.lst-old` a PENÚLTIMA rodada boa; retomar dela esqueceria a
-    última e poderia apagar um arquivo restaurado. O nome da listagem depende da
-    versão do rclone, então o par é o que mudou desde o começo da rodada. Se não
-    mudou exatamente um par, ou em erro de disco → False, e `--recover` fica fora.
+    O nome depende da versão do rclone, então o par é o único que mudou desde o
+    começo da rodada.
+    """
+    changed = sorted(
+        p.name for p, m in _listing_mtimes().items() if _listings_at_start.get(p) != m
+    )
+    if len(changed) != 2:
+        return None
+    pair = changed[0].removesuffix(".path1.lst")
+    return pair if changed == [f"{pair}.path1.lst", f"{pair}.path2.lst"] else None
+
+
+def _has_entries(listing: Path) -> bool:
+    with listing.open(encoding="utf-8", errors="replace") as fh:
+        return any(line.strip() and not line.startswith("#") for line in fh)
+
+
+def _prepare_reserve(marker: Path) -> bool:
+    """Faz `.lst-old` ser a última rodada boa, antes da rodada (ADR-024).
+
+    O rclone deixa ali a PENÚLTIMA; retomar dela esqueceria a última e poderia
+    apagar um arquivo restaurado. Entre rodadas, `.lst` é a última boa, mesmo que
+    a anterior tenha sido cortada ou concluída sem o daemon ver. Se ele falta
+    (abort anterior), a cópia feita no começo daquela rodada continua valendo.
+    Sem nome do par, reserva ausente ou sem itens, ou erro de disco → False.
     """
     try:
-        changed = sorted(p for p, m in _listing_mtimes().items() if _listings_at_start.get(p) != m)
-        if len(changed) != 2:
+        text = marker.read_text(encoding="utf-8", errors="replace").strip()
+        if not text.startswith(_PAIR_PREFIX):
             return False
-        lst1, lst2 = changed
-        if lst1.name[: -len("1.lst")] != lst2.name[: -len("2.lst")]:
-            return False
-        staged = []
-        for lst in (lst1, lst2):
-            tmp = lst.with_name(lst.name + "-old.tmp")
-            shutil.copy2(lst, tmp)
-            staged.append((tmp, lst.with_name(lst.name + "-old")))
-        for tmp, old in staged:
-            os.replace(tmp, old)
+        pair = _bisync_state_dir() / text.removeprefix(_PAIR_PREFIX)
+        current = [Path(f"{pair}.path{side}.lst") for side in (1, 2)]
+        reserve = [Path(f"{lst}-old") for lst in current]
+        if all(lst.exists() for lst in current):
+            staged = [Path(f"{old}.tmp") for old in reserve]
+            for lst, tmp in zip(current, staged):
+                shutil.copy2(lst, tmp)
+            for tmp, old in zip(staged, reserve):
+                os.replace(tmp, old)
+        return all(_has_entries(old) for old in reserve)
     except OSError:
         return False
-    return True
 
 
 def remote_uri_for(folder: FolderConfig, app: AppConfig, sub: str | None = None) -> str:
@@ -717,7 +739,7 @@ class RcloneEngine:
             round_cmd = cmd + ["--resync"]
         elif (
             self.app.rclone.auto_resync_stale_listings
-            and marker.read_text() == _RESERVE_OK
+            and _prepare_reserve(marker)
         ):
             # Depois de uma interrupção, retoma da última rodada boa pelas regras de
             # uma rodada normal (ADR-024). Sem reserva, o abort cai no gate abaixo.
@@ -756,9 +778,9 @@ class RcloneEngine:
             if (
                 self.app.rclone.auto_resync_stale_listings
                 and _is_stale_listings(err)
-                # Com reserva, só "cannot find prior" (reserva sumiu) precisa do gate;
-                # nos demais aborts a próxima rodada retoma sozinha.
-                and (not can_resume or _NO_PRIOR_RE.search(err))
+                # Com reserva, a próxima rodada retoma sozinha de uma falha de envio.
+                # Reserva que sumiu e pasta vazia não: essas ainda vão ao gate.
+                and (not can_resume or _NEEDS_GATE_RE.search(err))
                 and marker not in self._autoresync_attempted
             ):
                 self._autoresync_attempted.add(marker)
@@ -797,14 +819,11 @@ class RcloneEngine:
                 "[%s] [BISYNC_AUTORESYNC] resumed (última rodada boa)", folder.name
             )
 
-        renewed = _renew_reserve()
-        if not renewed:
-            log.warning(
-                "[%s] reserva da última rodada boa não renovada — uma interrupção "
-                "na próxima rodada não será retomada via --recover (ADR-024)",
-                folder.name,
-            )
-        marker.write_text(_RESERVE_OK if renewed else "")
+        pair = _learn_pair()
+        if pair:
+            marker.write_text(f"{_PAIR_PREFIX}{pair}\n", encoding="utf-8")
+        else:
+            marker.touch()
         self._autoresync_attempted.discard(marker)
         log.info("[%s] bisync concluído com sucesso.", folder.name)
         return True

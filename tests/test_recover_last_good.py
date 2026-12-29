@@ -27,7 +27,7 @@ from drive_sync.config import (
     WatcherConfig,
 )
 from drive_sync.sync_engine import (
-    _RESERVE_OK,
+    _PAIR_PREFIX,
     RcloneEngine,
     _state_marker_for,
     remote_uri_for,
@@ -37,6 +37,14 @@ needs_rclone = pytest.mark.skipif(
     shutil.which("rclone") is None, reason="rclone não instalado"
 )
 _BIG = 9_000_000
+
+
+def _write_reserve(bisync_dir: Path) -> None:
+    for side in (1, 2):
+        (bisync_dir / f"par.path{side}.lst-old").write_text(
+            "# bisync listing v1 from 2026-01-01T00:00:00+0000\n"
+            '- 1 - - 2026-01-01T00:00:00.000000000+0000 "f"\n'
+        )
 
 
 class Pair:
@@ -149,10 +157,10 @@ def test_safety_stops_survive_interruption(make_pair, keep, caplog):
 
     assert not pair.sync()
     assert not pair.sync(), "a segunda rodada também tem de parar"
-    # Prova que parou pela proteção, com a retomada em ação, e não em rc=7.
+    # Prova que parou pela proteção, com a retomada em ação, e não por falta dela.
     stop = "BISYNC_SAFETY_ABORT" if keep else "Empty current Path1 listing"
     assert stop in caplog.text
-    assert "[BISYNC_AUTORESYNC] attempted" not in caplog.text
+    assert "cannot find prior" not in caplog.text
 
     assert {f"f{i}" for i in range(1, 7)} <= pair.remote_files()
     assert {p.name for p in pair.src.iterdir()} == set(keep), "nada volta ao disco"
@@ -272,7 +280,7 @@ def test_failed_upload_resumes_without_gate(make_pair, caplog):
 
 
 @needs_rclone
-def test_reserve_renewed_with_folders_running_together(
+def test_pair_learned_with_folders_running_together(
     tmp_path, make_pair, monkeypatch
 ):
     # Lock próprio: com disputa, asyncio.Lock se prende ao event loop do teste.
@@ -294,18 +302,62 @@ def test_reserve_renewed_with_folders_running_together(
             ))
             for f in folders:
                 marker = _state_marker_for(f.local_path, remote_uri_for(f, pair.app))
-                assert marker.read_text() == _RESERVE_OK
+                assert _PAIR_PREFIX in marker.read_text()
 
     asyncio.run(two_rounds())
+
+
+@needs_rclone
+def test_restored_file_kept_when_previous_round_ended_unseen(make_pair):
+    """Rodada concluída sem o daemon ver (restart no meio): `.lst` ainda conta."""
+    pair = make_pair()
+    pair.seed()
+    backup = pair.src.parent / "f1.bak"
+    shutil.copy2(pair.src / "f1", backup)
+    (pair.src / "f1").unlink()
+    cmd = pair.engine.build_bisync_cmd(pair.folder, pair.src, pair.remote)
+    subprocess.run(cmd, check=True, capture_output=True)
+    pair.cut()
+    shutil.copy2(backup, pair.src / "f1")
+    assert pair.sync()
+    assert (pair.src / "f1").exists() and (pair.dst / "f1").exists()
+
+
+@needs_rclone
+@pytest.mark.parametrize("born_empty", [True, False])
+def test_folder_empty_on_both_sides_is_not_stuck(make_pair, born_empty):
+    pair = make_pair()
+    if born_empty:
+        assert pair.sync()
+    else:
+        pair.seed()
+        for side in (pair.src, pair.dst):
+            for p in side.iterdir():
+                p.unlink()
+    assert pair.sync()
+    assert pair.sync()
+
+
+@needs_rclone
+def test_unusable_reserve_falls_back_to_gate(make_pair, caplog):
+    pair = make_pair()
+    pair.seed()
+    for lst in pair.bisync_dir.glob("*.lst"):
+        lst.unlink()
+    for old in pair.bisync_dir.glob("*.lst-old"):
+        old.write_text("")
+    with caplog.at_level(logging.INFO, logger="drive_sync.sync_engine"):
+        assert pair.sync()
+    assert "[BISYNC_AUTORESYNC] recovered" in caplog.text
 
 
 @pytest.mark.parametrize(
     "enabled,marker,expected",
     [
-        (True, _RESERVE_OK, True),
+        (True, f"{_PAIR_PREFIX}par\n", True),
         (True, "", False),
         (True, None, False),
-        (False, _RESERVE_OK, False),
+        (False, f"{_PAIR_PREFIX}par\n", False),
     ],
     ids=["normal", "legacy-marker", "first-sync", "kill-switch"],
 )
@@ -315,6 +367,7 @@ def test_recover_only_with_reserve(make_pair, enabled, marker, expected):
         path = _state_marker_for(pair.src, pair.remote)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(marker)
+        _write_reserve(path.parent)
     cmds: list[list[str]] = []
 
     async def fake_run(cmd, timeout=None):
@@ -332,7 +385,8 @@ def test_gate_commands_do_not_carry_recover(make_pair):
     pair = make_pair()
     path = _state_marker_for(pair.src, pair.remote)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(_RESERVE_OK)
+    path.write_text(f"{_PAIR_PREFIX}par\n")
+    _write_reserve(path.parent)
     cmds: list[list[str]] = []
 
     async def fake_run(cmd, timeout=None):

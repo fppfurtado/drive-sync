@@ -17,13 +17,14 @@ A rodada normal de bisync leva `--recover`: quando a listagem atual se perdeu, o
 (`.lst-old`) e segue as regras de uma rodada normal.
 
 - **A reserva é a última rodada boa, e quem garante é o daemon.** O rclone deixa em `.lst-old` a *penúltima*;
-  retomar dela esquece a última rodada e pode apagar um arquivo restaurado (reproduzido). Por isso, ao fim de
-  cada rodada bem-sucedida, `_renew_reserve` copia `.lst` para `.lst-old` e o marker do par registra o feito.
-  Sem esse registro, a rodada vai sem `--recover`.
+  retomar dela esquece a última rodada e pode apagar um arquivo restaurado (reproduzido). Entre rodadas, `.lst`
+  é a última boa, mesmo que o daemon tenha sido reiniciado no meio; então `_prepare_reserve` copia `.lst` para
+  `.lst-old` no começo de cada rodada. O nome das listagens fica no marker do par. Sem nome, sem reserva com
+  itens ou com falha na cópia, a rodada vai sem `--recover`.
 - **Onde entra:** só em `bisync_folder`, quando a chamada não leva `--resync`. A primeira sincronização, o gate
   e o `--dry-run-resync` não o levam.
-- **Gate do ADR-019:** atua quando não há reserva. Com ela, uma falha de envio ou uma pasta vazia não passam
-  pelo gate; a rodada seguinte à solução da causa retoma.
+- **Gate do ADR-019:** atua quando não há reserva e quando a pasta está vazia. Uma falha de envio não passa por
+  ele; a rodada seguinte retoma.
 - **Kill-switch:** o mesmo `rclone.auto_resync_stale_listings`; `false` desliga a retomada e o gate.
 - **Journal:** `[BISYNC_AUTORESYNC] resumed (última rodada boa)`. Token diferente do `recovered` do gate, porque
   a retomada transfere e apaga legitimamente. A linha falta se a rodada que voltou à reserva falhar por outro
@@ -47,10 +48,8 @@ pastas locais. Regressão em `tests/test_recover_last_good.py`.
 
 ## Limites aceitos
 
-- Arquivo que subiu na rodada cortada e foi apagado do disco antes da seguinte **volta ao disco**: o registro
-  é anterior a ele. Risco delegado pelo operador e aprovado no Spec em 2026-12-29.
-- **Bisync rodado à mão**, fora do daemon, com o mesmo cache: a reserva fica uma rodada atrás até a próxima
-  rodada do daemon.
+- **O que subiu na rodada cortada não está no registro**, então desfazê-lo no disco antes da rodada seguinte
+  não vale: arquivo apagado volta ao disco, e versão antiga restaurada com a data original perde para a que subiu.
 
 ## Alternativas consideradas
 

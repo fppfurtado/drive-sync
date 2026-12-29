@@ -96,14 +96,14 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   normal, sem `--resync`. Seguem valendo `too many deletes` e a parada por pasta vazia. Sem
   `--resilient`: nos ensaios, `--recover` sozinho cobriu também a falha de envio de um arquivo.
   - **Reserva = última rodada boa.** O rclone deixa em `.lst-old` a penúltima, e retomar dela
-    esqueceria a última rodada: um arquivo restaurado poderia ser apagado. Ao fim de cada rodada
-    bem-sucedida, com ou sem `--resync`, o daemon copia `.lst` para `.lst-old` e registra isso no
-    marker do par. Marker sem o registro (versão anterior, ou cópia que falhou, com aviso no log)
-    não leva `--recover`.
+    esqueceria a última: um arquivo restaurado poderia ser apagado. Por isso, no começo de cada
+    rodada, o daemon copia `.lst` para `.lst-old`; se `.lst` falta, vale a cópia da rodada anterior.
+    O nome das listagens fica no marker do par, aprendido ao fim de uma rodada boa. Marker sem ele,
+    reserva ausente ou sem itens, ou cópia que falha: a rodada vai sem `--recover`.
   - **Sem reserva**, o abort segue rc=7 stale-listings e cai no gate (D2), inalterado.
-  - **Com reserva**, só `cannot find prior … listings` (reserva sumiu) vai ao gate. Os demais
-    aborts que pedem `--resync` (falha de envio, pasta vazia) são retomados na rodada seguinte à
-    solução da causa.
+  - **Com reserva**, vão ao gate a reserva que sumiu (`cannot find prior`) e a pasta vazia (`Empty …
+    listing`): vazia dos dois lados, ele a recupera; vazia só no disco, reprova, e a rodada normal
+    retoma quando os arquivos voltam. Uma falha de envio não vai ao gate: a rodada seguinte retoma.
   - **Trava vencida** (ADR-022): deixa de levar a rc=7 quando há reserva.
 
 ### Cross-cutting
