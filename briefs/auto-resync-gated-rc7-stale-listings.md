@@ -1,10 +1,10 @@
 # Problem Brief: auto-recuperação data-safe de rc=7 stale-listings no daemon
 
-- Frozen at: pendente
+- Frozen at: 2026-12-29 (aprovado pelo operador em 2026-12-29: "Sim")
 - Mode: verifiable
 - Distilled from dossier: auto-resync-gated-rc7-stale-listings (`.throughline/dossiers/`)
 - Brief version: v2
-- Status: DRAFT (aguarda aprovação do operador)
+- Status: FROZEN
 - Parent frame: `briefs/recovery-safety-abort-bisync.md` (v1) — este Brief é o braço de CÓDIGO (daemon) da mesma família de recovery; o pai cobre o playbook MANUAL (J1) e defere a auto-recuperação de rc=1 (seu N2) com `Trigger-source: #47`. Este Brief é esse #47.
 
 ## Problem statement
