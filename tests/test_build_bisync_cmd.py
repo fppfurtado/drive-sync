@@ -76,11 +76,11 @@ async def _executed_cmd(app: AppConfig, folder: FolderConfig, first_run: bool):
 
 
 @pytest.mark.asyncio
-async def test_executed_cmd_matches_builder(tmp_path):
+async def test_normal_round_appends_recover_and_nothing_else(tmp_path):
     app, folder = _app(), _folder(tmp_path)
     remote = remote_uri_for(folder, app)
     expected = RcloneEngine(app).build_bisync_cmd(folder, folder.local_path, remote)
-    assert await _executed_cmd(app, folder, first_run=False) == expected
+    assert await _executed_cmd(app, folder, first_run=False) == expected + ["--recover"]
 
 
 @pytest.mark.asyncio

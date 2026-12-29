@@ -589,7 +589,7 @@ class RcloneEngine:
         remote: str,
         extra_excludes: list[str] | None = None,
     ) -> list[str]:
-        """Monta o cmd de bisync do par (SEM `--resync`/`--dry-run`).
+        """Monta o cmd de bisync do par (SEM `--resync`/`--recover`/`--dry-run`).
 
         Fonte ÚNICA dos flags/excludes do bisync. Extraído de `bisync_folder`
         (#94) para que o diagnóstico `--dry-run-resync` rode com exatamente os
