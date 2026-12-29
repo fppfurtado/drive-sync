@@ -1,9 +1,9 @@
 # Spec: auto-recuperação data-safe de rc=7 stale-listings no daemon
 
-- Frozen at: pendente
+- Frozen at: 2026-12-29 (aprovado pelo operador em 2026-12-29: "Sim")
 - Spec version: v3
 - Source: Problem Brief `briefs/auto-resync-gated-rc7-stale-listings.md` v2 — tracker #47, #92, #105
-- Status: DRAFT (aguarda aprovação do operador)
+- Status: FROZEN
 
 > Sem PRD (rota Brief→Spec decidida com o operador 2026-08-27: feature de 1 job num
 > daemon existente; o "what" já vive no Brief). A traceabilidade cita o Brief por ID
