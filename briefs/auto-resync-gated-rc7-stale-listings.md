@@ -62,8 +62,11 @@ que a segurança do dado seja provada antes de agir.
 - S1: O tempo-até-recuperação do caso stale-listings benigno cai de horas/dias para ~1 ciclo depois que a
   causa passa. — verifiable: dado um estado `.lst` destruído com as árvores coincidentes, ou com arquivos a
   mais só no disco, a pasta retoma sem intervenção manual. Um envio maior que o limite de tempo do job
-  continua a cada ciclo de onde parou, enquanto o disco não mudar de um jeito que C2 reprove e nenhum arquivo
+  é cortado, com aviso, e continua de onde parou depois que a trava da rodada cortada vence (1h por padrão),
+  enquanto o disco não mudar de um jeito que C2 reprove e nenhum arquivo
   sozinho exceda o limite. Uma falha de rede no pre-check não impede a tentativa do ciclo seguinte.
+  Fica de fora a pasta em que o daemon também envia pacotes de repositório (`.gitbundle`), quando um pacote
+  mudou desde a última rodada boa: ele aparece como diferente ou só no remoto, e o pre-check reprova.
 - S2: ZERO auto-recuperação quando ela traria algo de volta ao disco ou sobrescreveria uma versão. —
   verifiable: dado um estado com qualquer item só no remoto, ou qualquer arquivo de tamanho ou data diferente
   nos dois lados, o pre-check reprova e a pasta permanece degradada + sinalizada; a auto-recuperação não

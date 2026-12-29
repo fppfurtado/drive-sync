@@ -83,7 +83,10 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   - nenhum caminho é arquivo num lado e pasta no outro.
 
   Itens só no disco não reprovam, em qualquer quantidade. Sem teto de volume: o limite de tempo
-  do job (ADR-018) já o contém, e o que subiu antes do corte não é reenviado. O predicado é
+  do job (ADR-018) já o contém. O corte avisa como qualquer `[STUCK_JOB]` e deixa a trava do rclone;
+  quando ela vence (`max_lock_seconds`; com 0, só à mão), a rodada seguinte volta a este gate, e o
+  que já subiu não é reenviado. Pacotes `.gitbundle` que o daemon envia não têm tratamento
+  especial: se mudaram desde a última rodada boa, reprovam (brief:S1). O predicado é
   um só, em `listing_diff`, usado pelo gate e pelo diagnóstico manual (D9). Substitui a leitura do log (`_dryrun_resync_is_noop`), que deixa de existir.
 
 - **D8 — Três vereditos do dry-run** (resolve #105):
@@ -92,7 +95,7 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   |---|---|---|
   | aprovado | rc=0, listagens lidas, critério de D7 atendido | segue para o `--resync` real |
   | `divergent` | rc=0, listagens lidas, critério de D7 violado | latcheado (D4) |
-  | `inconclusive` | rc≠0, ou listagem ausente, ilegível ou de formato inesperado | liberado |
+  | `inconclusive` | rc≠0, listagem ausente, ilegível ou de formato inesperado, ou erro de disco ao preparar ou ler o workdir | liberado |
 
   `inconclusive` nunca age. Libera o guard porque não é um veredito sobre os dados: um dry-run
   que caiu por rede não pode prender a pasta até o restart. Custo aceito: se a falha persistir,
@@ -109,17 +112,20 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   | arquivo diferente nos dois lados | `TEM OVERWRITE` | 1 |
   | rc≠0, ou listagem ausente ou ilegível | erro, sem veredito | 2 |
 
-  Quando há item só no remoto e arquivo diferente, o título é `TEM OVERWRITE` e as duas listas
+  O comando leva as mesmas exclusões do daemon, inclusive as dos repositórios descobertos em pasta
+  `auto` (hoje faltam no diagnóstico). Quando há item só no remoto e arquivo diferente, o título é `TEM OVERWRITE` e as duas listas
   aparecem. O playbook manda conferir, antes de recuperar, se algum item da lista
-  `TRAZ DE VOLTA` foi apagado ou movido no disco. Reconhecer isso pela lixeira continua em #106.
+  `TRAZ DE VOLTA` foi apagado ou movido no disco. Se foi, apagar esse item no Proton antes (vai para
+  a lixeira), rodar o diagnóstico de novo e só então recuperar apagando o marker, que roda o
+  `--resync` sem gate. Reconhecer isso pela lixeira continua em #106.
 
 ### Cross-cutting
 
 - **Observabilidade (brief:S3).** Tag dedicada `[BISYNC_AUTORESYNC]`, greppável, no padrão
   das tags de ADR-012, com os desfechos distintos:
   `attempted` · `recovered` · `skipped (divergent …)` · `skipped (inconclusive …)` ·
-  `skipped (resync real falhou …)`. O `recovered` diz quantos arquivos só do disco havia a enviar, segundo o
-  dry-run;
+  `skipped (resync real falhou …)`. O `recovered` diz quantos itens (arquivos e pastas) só do disco havia a enviar,
+  segundo o dry-run;
   o `divergent` diz quantos itens só no remoto e quantos diferentes, com até 3 exemplos de cada;
   o `inconclusive` grava o stderr completo (ADR-012) e aponta o arquivo.
   `journalctl --user -u drive-sync --grep "BISYNC_AUTORESYNC"` dá o dispatch.
@@ -218,7 +224,8 @@ pytest persistido (regressão), no padrão de `tests/`.
 - **SP-T8**: critério e vereditos únicos no diagnóstico manual (D9) e no playbook rc=7. — serves
   `brief:C2` — acceptance (EARS): "IF existe item só no remoto, THEN `--dry-run-resync` SHALL
   listá-lo, SHALL NOT dizer data-safe e SHALL sair com 1; IF o dry-run termina com rc≠0, THEN
-  SHALL sair com 2, mesmo com listagens legíveis." — depends on: SP-T7
+  SHALL sair com 2, mesmo com listagens legíveis; WHERE a pasta é `auto`, o diagnóstico SHALL usar
+  as mesmas exclusões do daemon." — depends on: SP-T7
 
 ## Coverage check (cada item in-scope → ≥1 task)
 
