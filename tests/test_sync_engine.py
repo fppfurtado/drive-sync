@@ -1030,6 +1030,44 @@ async def test_all_rclone_calls_carry_empty_2fa(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# #120 / ADR-023 — sobrescreve rascunho de upload preso no Proton.
+# ---------------------------------------------------------------------------
+
+_DRAFT_FLAG = "--protondrive-replace-existing-draft"
+
+
+async def test_all_upload_paths_replace_stale_draft(tmp_path, monkeypatch):
+    """bisync e upload de bundle levam o flag: um rascunho preso em qualquer
+    dos dois aborta o job (#120)."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    engine = RcloneEngine(_app())
+    folder = _folder(local_path=tmp_path / "local")
+    captured: list[list[str]] = []
+
+    async def fake_run(cmd, timeout=None):
+        captured.append(cmd)
+        return (0, "", "")
+
+    with patch("drive_sync.sync_engine._run", fake_run):
+        await engine.bisync_folder(folder)
+        await engine.upload_bundle(tmp_path / "r.gitbundle", folder, "r.gitbundle")
+
+    assert _bisync_calls(captured), "bisync deve ter sido chamado"
+    assert any("copyto" in cmd for cmd in captured), "copyto deve ter sido chamado"
+    for cmd in captured:
+        assert f"{_DRAFT_FLAG}=true" in cmd, f"cmd sem o flag de rascunho: {cmd}"
+
+
+def test_global_flags_can_turn_draft_replacement_off():
+    """O default vem ANTES dos global_flags: no rclone vence a última ocorrência,
+    então o operador desliga pelo config, sem knob novo."""
+    app = _app()
+    app.rclone.global_flags = [f"{_DRAFT_FLAG}=false"]
+    cmd = RcloneEngine(app)._base_cmd()
+    assert cmd.index(f"{_DRAFT_FLAG}=true") < cmd.index(f"{_DRAFT_FLAG}=false")
+
+
+# ---------------------------------------------------------------------------
 # #45 — max-runtime kill switch por job rclone.
 # ---------------------------------------------------------------------------
 from drive_sync.sync_engine import StuckJobError  # noqa: E402
