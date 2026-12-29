@@ -95,11 +95,12 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   Depois de uma interrupção, o rclone volta à reserva (`.lst-old`) e segue as regras de uma rodada
   normal, sem `--resync`. Seguem valendo `too many deletes` e a parada por pasta vazia. Sem
   `--resilient`: nos ensaios, `--recover` sozinho cobriu também a falha de envio de um arquivo.
-  - **Reserva = última rodada boa.** O rclone deixa em `.lst-old` a penúltima, e retomar dela
-    esqueceria a última: um arquivo restaurado poderia ser apagado. Por isso, no começo de cada
-    rodada, o daemon copia `.lst` para `.lst-old`; se `.lst` falta, vale a cópia da rodada anterior.
-    O nome das listagens fica no marker do par, aprendido ao fim de uma rodada boa. Marker sem ele,
-    reserva ausente ou sem itens, ou cópia que falha: a rodada vai sem `--recover`.
+  - **Reserva = última rodada boa, provada.** O rclone deixa em `.lst-old` a penúltima, e retomar
+    dela esqueceria a última: um arquivo restaurado poderia ser apagado. Por isso o daemon mantém
+    cópia própria. No começo da rodada, se `.lst` está inteiro (os dois lados listam o mesmo
+    conteúdo), ele vira a cópia; se falta ou foi cortado, vale a cópia feita quando a rodada
+    interrompida começou. A cópia vai para `.lst-old`, e o sucesso da rodada a apaga. Sem cópia que
+    bata e tenha itens, a rodada vai sem `--recover`.
   - **Sem reserva**, o abort segue rc=7 stale-listings e cai no gate (D2), inalterado.
   - **Com reserva**, vão ao gate a reserva que sumiu (`cannot find prior`) e a pasta vazia (`Empty …
     listing`): vazia dos dois lados, ele a recupera; vazia só no disco, reprova, e a rodada normal

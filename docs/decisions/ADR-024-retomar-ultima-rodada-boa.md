@@ -17,10 +17,15 @@ A rodada normal de bisync leva `--recover`: quando a listagem atual se perdeu, o
 (`.lst-old`) e segue as regras de uma rodada normal.
 
 - **A reserva é a última rodada boa, e quem garante é o daemon.** O rclone deixa em `.lst-old` a *penúltima*;
-  retomar dela esquece a última rodada e pode apagar um arquivo restaurado (reproduzido). Entre rodadas, `.lst`
-  é a última boa, mesmo que o daemon tenha sido reiniciado no meio; então `_prepare_reserve` copia `.lst` para
-  `.lst-old` no começo de cada rodada. O nome das listagens fica no marker do par. Sem nome, sem reserva com
-  itens ou com falha na cópia, a rodada vai sem `--recover`.
+  retomar dela esquece a última rodada e pode apagar um arquivo restaurado (reproduzido). O daemon mantém cópia
+  própria (`drive-sync.<hash>.good1` e `.good2`, `_prepare_reserve`):
+  - no começo da rodada, copia `.lst` se ele está inteiro, e põe a cópia em `.lst-old`;
+  - se `.lst` falta ou foi cortado no meio da gravação, usa a cópia de quando a rodada interrompida começou;
+  - o sucesso da rodada apaga a cópia, então ela nunca é de antes da última rodada boa.
+- **Inteiro** quer dizer que os dois lados listam o mesmo conteúdo, o que uma rodada boa garante. Medido em
+  2026-12-29 nas 13 pastas ativas: nenhuma diferença em até 32 mil itens, 0,7 s na maior.
+- **Na dúvida, não retoma:** sem o nome das listagens no marker, sem cópia que bata ou com erro de disco, a
+  rodada vai sem `--recover`.
 - **Onde entra:** só em `bisync_folder`, quando a chamada não leva `--resync`. A primeira sincronização, o gate
   e o `--dry-run-resync` não o levam.
 - **Gate do ADR-019:** atua quando não há reserva e quando a pasta está vazia. Uma falha de envio não passa por

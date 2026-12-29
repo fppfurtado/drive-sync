@@ -29,6 +29,7 @@ from drive_sync.config import (
 from drive_sync.sync_engine import (
     _PAIR_PREFIX,
     RcloneEngine,
+    _prepare_reserve,
     _state_marker_for,
     remote_uri_for,
 )
@@ -41,7 +42,7 @@ _BIG = 9_000_000
 
 def _write_reserve(bisync_dir: Path) -> None:
     for side in (1, 2):
-        (bisync_dir / f"par.path{side}.lst-old").write_text(
+        (bisync_dir / f"par.path{side}.lst").write_text(
             "# bisync listing v1 from 2026-01-01T00:00:00+0000\n"
             '- 1 - - 2026-01-01T00:00:00.000000000+0000 "f"\n'
         )
@@ -71,6 +72,7 @@ class Pair:
         )
         self.engine = RcloneEngine(self.app)
         self.remote = remote_uri_for(self.folder, self.app)
+        self.marker = _state_marker_for(self.src, self.remote)
 
     def sync(self) -> bool:
         return asyncio.run(self.engine.bisync_folder(self.folder))
@@ -81,17 +83,19 @@ class Pair:
         for _ in range(rounds):
             assert self.sync()
 
-    def cut(self) -> None:
-        """Mata o bisync no meio do envio de um arquivo grande e vence a trava."""
-        (self.src / "big").write_bytes(os.urandom(_BIG))
+    def cut(self, name: str = "big") -> None:
+        """Mata, no meio de um envio, a rodada que o daemon faria; a trava vence."""
+        (self.src / name).write_bytes(os.urandom(_BIG))
         cmd = self.engine.build_bisync_cmd(self.folder, self.src, self.remote)
+        if _prepare_reserve(self.marker):
+            cmd.append("--recover")
         proc = subprocess.Popen(
             cmd + ["--bwlimit", "1M"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
         try:
             deadline = time.monotonic() + 20
-            while not list(self.dst.glob("big*.partial")):
+            while not list(self.dst.glob(f"{name}.*.partial")):
                 assert proc.poll() is None, "o bisync terminou antes do corte"
                 assert time.monotonic() < deadline, "o envio não começou"
                 time.sleep(0.05)
@@ -205,8 +209,8 @@ def test_file_restored_after_cut_is_kept(make_pair, side, cuts):
     shutil.copy2(pair.src / "f1", backup)
     (pair.src / "f1").unlink()
     assert pair.sync()
-    for _ in range(cuts):
-        pair.cut()
+    for n in range(cuts):
+        pair.cut(f"big{n}")
     shutil.copy2(backup, getattr(pair, side) / "f1")
     assert pair.sync()
     assert (pair.src / "f1").exists() and (pair.dst / "f1").exists()
@@ -343,12 +347,79 @@ def test_unusable_reserve_falls_back_to_gate(make_pair, caplog):
     pair = make_pair()
     pair.seed()
     for lst in pair.bisync_dir.glob("*.lst"):
-        lst.unlink()
-    for old in pair.bisync_dir.glob("*.lst-old"):
-        old.write_text("")
+        lst.write_text("")
     with caplog.at_level(logging.INFO, logger="drive_sync.sync_engine"):
         assert pair.sync()
     assert "[BISYNC_AUTORESYNC] recovered" in caplog.text
+
+
+def _failed_round(pair: Pair) -> None:
+    (pair.src / "ruim").write_text("x\n")
+    (pair.src / "ruim").chmod(0)
+    if os.access(pair.src / "ruim", os.R_OK):
+        pytest.skip("rodando como root")
+    assert not pair.sync()
+    (pair.src / "ruim").chmod(0o644)
+
+
+@needs_rclone
+@pytest.mark.parametrize("how", ["zero", "half"])
+@pytest.mark.parametrize("side", [1, 2])
+def test_listing_torn_by_cut_resumes_from_own_copy(make_pair, how, side):
+    pair = make_pair()
+    pair.seed()
+    pair.cut()
+    (lst,) = pair.bisync_dir.glob(f"*.path{side}.lst")
+    lines = lst.read_text().splitlines(keepends=True)
+    lst.write_text("" if how == "zero" else "".join(lines[: len(lines) // 2]))
+    (pair.src / "f1").unlink()
+    assert pair.sync()
+    assert not (pair.src / "f1").exists()
+    assert "f1" not in pair.remote_files()
+
+
+@needs_rclone
+@pytest.mark.parametrize("why", ["switch-off", "disk-error", "by-hand"])
+def test_unproven_reserve_is_not_used(make_pair, monkeypatch, why):
+    """`.lst-old` do rclone é a penúltima; sem cópia do daemon, não há retomada."""
+    pair = make_pair()
+    pair.seed()
+    backup = pair.src.parent / "f1.bak"
+    shutil.copy2(pair.src / "f1", backup)
+    (pair.src / "f1").unlink()
+
+    def no_space(*_a, **_k):
+        raise OSError(28, "No space left on device")
+
+    if why == "by-hand":
+        cmd = pair.engine.build_bisync_cmd(pair.folder, pair.src, pair.remote)
+        subprocess.run(cmd, check=True, capture_output=True)
+        (pair.src / "ruim").write_text("x\n")
+        (pair.src / "ruim").chmod(0)
+        subprocess.run(cmd, capture_output=True)
+        (pair.src / "ruim").chmod(0o644)
+    else:
+        pair.app.rclone.auto_resync_stale_listings = why != "switch-off"
+        assert pair.sync()
+        with monkeypatch.context() as m:
+            if why == "disk-error":
+                m.setattr("drive_sync.sync_engine.shutil.copy2", no_space)
+            _failed_round(pair)
+        pair.app.rclone.auto_resync_stale_listings = True
+    shutil.copy2(backup, pair.src / "f1")
+    pair.sync()
+    assert (pair.src / "f1").exists(), "o arquivo restaurado não pode ser apagado"
+
+
+@needs_rclone
+def test_own_copy_lives_only_while_round_is_unfinished(make_pair):
+    pair = make_pair()
+    pair.seed()
+    assert not list(pair.bisync_dir.glob("*.good*"))
+    pair.cut()
+    assert len(list(pair.bisync_dir.glob("*.good[12]"))) == 2
+    assert pair.sync()
+    assert not list(pair.bisync_dir.glob("*.good*"))
 
 
 @pytest.mark.parametrize(

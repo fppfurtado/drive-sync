@@ -24,6 +24,12 @@ from pathlib import Path
 
 from .config import AppConfig, FolderConfig
 from .exclude_presets import default_excludes_for_code
+from .listing_diff import (
+    Divergence,
+    ListingParseError,
+    compare_listings,
+    parse_listing,
+)
 
 log = logging.getLogger(__name__)
 
@@ -436,19 +442,46 @@ def _learn_pair() -> str | None:
     return pair if changed == [f"{pair}.path1.lst", f"{pair}.path2.lst"] else None
 
 
-def _has_entries(listing: Path) -> bool:
-    with listing.open(encoding="utf-8", errors="replace") as fh:
-        return any(line.strip() and not line.startswith("#") for line in fh)
+def _own_copies(marker: Path) -> list[Path]:
+    """Cópia, só do daemon, da última rodada boa. Existe enquanto uma rodada não conclui."""
+    return [marker.with_suffix(f".good{side}") for side in (1, 2)]
+
+
+def _drop_own_copies(marker: Path) -> None:
+    for own in _own_copies(marker):
+        own.unlink(missing_ok=True)
+
+
+def _intact(pair: list[Path]) -> Divergence | None:
+    """Comparação do par se as listagens estão inteiras, senão None.
+
+    Depois de uma rodada boa os dois lados listam o mesmo conteúdo; listagem
+    cortada no meio da gravação, ou de rodadas diferentes, não bate.
+    """
+    try:
+        found = compare_listings(parse_listing(pair[0]), parse_listing(pair[1]))
+    except ListingParseError:
+        return None
+    return found if found.is_noop else None
+
+
+def _copy_pair(src: list[Path], dst: list[Path]) -> None:
+    staged = [d.with_name(d.name + ".tmp") for d in dst]
+    for s, tmp in zip(src, staged):
+        shutil.copy2(s, tmp)
+    for tmp, d in zip(staged, dst):
+        os.replace(tmp, d)
 
 
 def _prepare_reserve(marker: Path) -> bool:
     """Faz `.lst-old` ser a última rodada boa, antes da rodada (ADR-024).
 
     O rclone deixa ali a PENÚLTIMA; retomar dela esqueceria a última e poderia
-    apagar um arquivo restaurado. Entre rodadas, `.lst` é a última boa, mesmo que
-    a anterior tenha sido cortada ou concluída sem o daemon ver. Se ele falta
-    (abort anterior), a cópia feita no começo daquela rodada continua valendo.
-    Sem nome do par, reserva ausente ou sem itens, ou erro de disco → False.
+    apagar um arquivo restaurado. Se `.lst` está inteiro, ele é a última boa e vira
+    a cópia do daemon; se falta ou foi cortado, vale a cópia feita quando a rodada
+    interrompida começou. O sucesso apaga a cópia, então ela nunca é de antes da
+    última rodada boa. Na dúvida (sem nome do par, cópia ausente ou que não bate,
+    listagem sem itens, erro de disco) → False, e a rodada vai sem `--recover`.
     """
     try:
         text = marker.read_text(encoding="utf-8", errors="replace").strip()
@@ -456,14 +489,20 @@ def _prepare_reserve(marker: Path) -> bool:
             return False
         pair = _bisync_state_dir() / text.removeprefix(_PAIR_PREFIX)
         current = [Path(f"{pair}.path{side}.lst") for side in (1, 2)]
-        reserve = [Path(f"{lst}-old") for lst in current]
-        if all(lst.exists() for lst in current):
-            staged = [Path(f"{old}.tmp") for old in reserve]
-            for lst, tmp in zip(current, staged):
-                shutil.copy2(lst, tmp)
-            for tmp, old in zip(staged, reserve):
-                os.replace(tmp, old)
-        return all(_has_entries(old) for old in reserve)
+        own = _own_copies(marker)
+        state = _intact(current)
+        torn = state is None
+        if torn:
+            state = _intact(own)
+        else:
+            _copy_pair(current, own)
+        if state is None or not state.identical:
+            return False
+        _copy_pair(own, [Path(f"{lst}-old") for lst in current])
+        if torn:
+            for lst in current:
+                lst.unlink(missing_ok=True)
+        return True
     except OSError:
         return False
 
@@ -739,7 +778,7 @@ class RcloneEngine:
             round_cmd = cmd + ["--resync"]
         elif (
             self.app.rclone.auto_resync_stale_listings
-            and _prepare_reserve(marker)
+            and await asyncio.to_thread(_prepare_reserve, marker)
         ):
             # Depois de uma interrupção, retoma da última rodada boa pelas regras de
             # uma rodada normal (ADR-024). Sem reserva, o abort cai no gate abaixo.
@@ -824,6 +863,7 @@ class RcloneEngine:
             marker.write_text(f"{_PAIR_PREFIX}{pair}\n", encoding="utf-8")
         else:
             marker.touch()
+        _drop_own_copies(marker)
         self._autoresync_attempted.discard(marker)
         log.info("[%s] bisync concluído com sucesso.", folder.name)
         return True

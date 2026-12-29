@@ -67,7 +67,10 @@ async def _executed_cmd(app: AppConfig, folder: FolderConfig, first_run: bool):
     else:
         marker.write_text(f"{_PAIR_PREFIX}par\n")
         for side in (1, 2):
-            (marker.parent / f"par.path{side}.lst-old").write_text('- 1 - - x "f"\n')
+            (marker.parent / f"par.path{side}.lst").write_text(
+                "# bisync listing v1 from 2026-01-01T00:00:00+0000\n"
+                '- 1 - - 2026-01-01T00:00:00.000000000+0000 "f"\n'
+            )
 
     captured: list[list[str]] = []
 
