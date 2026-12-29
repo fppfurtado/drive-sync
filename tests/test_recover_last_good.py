@@ -26,7 +26,12 @@ from drive_sync.config import (
     RcloneConfig,
     WatcherConfig,
 )
-from drive_sync.sync_engine import RcloneEngine, _state_marker_for, remote_uri_for
+from drive_sync.sync_engine import (
+    _RESERVE_OK,
+    RcloneEngine,
+    _state_marker_for,
+    remote_uri_for,
+)
 
 needs_rclone = pytest.mark.skipif(
     shutil.which("rclone") is None, reason="rclone não instalado"
@@ -35,7 +40,7 @@ _BIG = 9_000_000
 
 
 class Pair:
-    """Um par local ↔ remote com duas rodadas boas, logo com `.lst-old`."""
+    """Um par local ↔ remote sincronizado pelo engine real."""
 
     def __init__(self, base: Path, enabled: bool = True):
         self.src, self.remote_base = base / "src", base / "remote"
@@ -134,7 +139,7 @@ def test_ordinary_round_does_not_log_resumed(make_pair, caplog):
 
 @needs_rclone
 @pytest.mark.parametrize("keep", [("f6",), ()], ids=["mass-delete", "empty"])
-def test_safety_stops_survive_interruption(make_pair, keep):
+def test_safety_stops_survive_interruption(make_pair, keep, caplog):
     pair = make_pair()
     pair.seed()
     pair.cut()
@@ -144,6 +149,10 @@ def test_safety_stops_survive_interruption(make_pair, keep):
 
     assert not pair.sync()
     assert not pair.sync(), "a segunda rodada também tem de parar"
+    # Prova que parou pela proteção, com a retomada em ação, e não em rc=7.
+    stop = "BISYNC_SAFETY_ABORT" if keep else "Empty current Path1 listing"
+    assert stop in caplog.text
+    assert "[BISYNC_AUTORESYNC] attempted" not in caplog.text
 
     assert {f"f{i}" for i in range(1, 7)} <= pair.remote_files()
     assert {p.name for p in pair.src.iterdir()} == set(keep), "nada volta ao disco"
@@ -177,17 +186,135 @@ def test_kill_switch_off_does_not_resume(make_pair, caplog):
     assert "BISYNC_AUTORESYNC" not in caplog.text
 
 
+@needs_rclone
+@pytest.mark.parametrize("side", ["src", "dst"])
+@pytest.mark.parametrize("cuts", [1, 2])
+def test_file_restored_after_cut_is_kept(make_pair, side, cuts):
+    """Apagado e sincronizado antes do corte, restaurado depois: é arquivo novo."""
+    pair = make_pair()
+    pair.seed()
+    backup = pair.src.parent / "f1.bak"
+    shutil.copy2(pair.src / "f1", backup)
+    (pair.src / "f1").unlink()
+    assert pair.sync()
+    for _ in range(cuts):
+        pair.cut()
+    shutil.copy2(backup, getattr(pair, side) / "f1")
+    assert pair.sync()
+    assert (pair.src / "f1").exists() and (pair.dst / "f1").exists()
+
+
+@needs_rclone
+def test_old_version_restored_after_cut_wins(make_pair):
+    pair = make_pair()
+    pair.seed()
+    backup = pair.src.parent / "f1.bak"
+    shutil.copy2(pair.src / "f1", backup)
+    (pair.src / "f1").write_text("versão ruim\n")
+    assert pair.sync()
+    pair.cut()
+    shutil.copy2(backup, pair.src / "f1")
+    assert pair.sync()
+    assert (pair.src / "f1").read_text() == "conteudo 1\n"
+    assert (pair.dst / "f1").read_text() == "conteudo 1\n"
+
+
+@needs_rclone
+def test_file_of_last_good_round_deleted_after_cut_stays_deleted(make_pair):
+    pair = make_pair()
+    pair.seed()
+    (pair.src / "novo").write_text("novo\n")
+    assert pair.sync()
+    pair.cut()
+    (pair.src / "novo").unlink()
+    assert pair.sync()
+    assert not (pair.src / "novo").exists()
+    assert "novo" not in pair.remote_files()
+
+
+@needs_rclone
+def test_unexcluded_file_returns_after_cut(make_pair):
+    pair = make_pair()
+    pair.seed()
+    pair.folder.exclude.append("f1")
+    assert pair.sync()
+    (pair.src / "f1").unlink()
+    pair.cut()
+    pair.folder.exclude.clear()
+    assert pair.sync()
+    assert (pair.dst / "f1").exists() and (pair.src / "f1").exists()
+
+
+@needs_rclone
+def test_resumes_when_cut_right_after_first_sync(make_pair):
+    pair = make_pair()
+    pair.seed(rounds=1)
+    pair.cut()
+    (pair.src / "f1").unlink()
+    assert pair.sync()
+    assert "f1" not in pair.remote_files()
+
+
+@needs_rclone
+def test_failed_upload_resumes_without_gate(make_pair, caplog):
+    pair = make_pair()
+    pair.seed()
+    (pair.src / "ruim").write_text("x\n")
+    (pair.src / "ruim").chmod(0)
+    if os.access(pair.src / "ruim", os.R_OK):
+        pytest.skip("rodando como root")
+    with caplog.at_level(logging.INFO, logger="drive_sync.sync_engine"):
+        assert not pair.sync()
+        (pair.src / "ruim").chmod(0o644)
+        assert pair.sync()
+    assert "attempted" not in caplog.text
+    assert "ruim" in pair.remote_files()
+
+
+@needs_rclone
+def test_reserve_renewed_with_folders_running_together(
+    tmp_path, make_pair, monkeypatch
+):
+    # Lock próprio: com disputa, asyncio.Lock se prende ao event loop do teste.
+    monkeypatch.setattr("drive_sync.sync_engine._rclone_lock", asyncio.Lock())
+    pair = make_pair()
+    folders = []
+    for n in ("x", "y", "z"):
+        d = tmp_path / n
+        d.mkdir()
+        (d / "f").write_text(n)
+        folders.append(FolderConfig(
+            name=n, local_path=d, remote_subpath=n, auto_exclude=False
+        ))
+
+    async def two_rounds():
+        for _ in range(2):
+            assert all(await asyncio.gather(
+                *(pair.engine.bisync_folder(f) for f in folders)
+            ))
+            for f in folders:
+                marker = _state_marker_for(f.local_path, remote_uri_for(f, pair.app))
+                assert marker.read_text() == _RESERVE_OK
+
+    asyncio.run(two_rounds())
+
+
 @pytest.mark.parametrize(
     "enabled,marker,expected",
-    [(True, True, True), (True, False, False), (False, True, False)],
-    ids=["normal", "first-sync", "kill-switch"],
+    [
+        (True, _RESERVE_OK, True),
+        (True, "", False),
+        (True, None, False),
+        (False, _RESERVE_OK, False),
+    ],
+    ids=["normal", "legacy-marker", "first-sync", "kill-switch"],
 )
-def test_recover_only_on_normal_round(make_pair, enabled, marker, expected):
+def test_recover_only_with_reserve(make_pair, enabled, marker, expected):
     pair = make_pair(enabled=enabled)
-    if marker:
+    if marker is not None:
         path = _state_marker_for(pair.src, pair.remote)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.touch()
+        path.write_text(marker)
     cmds: list[list[str]] = []
 
     async def fake_run(cmd, timeout=None):
@@ -198,14 +325,14 @@ def test_recover_only_on_normal_round(make_pair, enabled, marker, expected):
         assert pair.sync()
     (cmd,) = [c for c in cmds if "bisync" in c]
     assert ("--recover" in cmd) is expected
-    assert ("--resync" in cmd) is not marker
+    assert ("--resync" in cmd) is (marker is None)
 
 
 def test_gate_commands_do_not_carry_recover(make_pair):
     pair = make_pair()
     path = _state_marker_for(pair.src, pair.remote)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.touch()
+    path.write_text(_RESERVE_OK)
     cmds: list[list[str]] = []
 
     async def fake_run(cmd, timeout=None):

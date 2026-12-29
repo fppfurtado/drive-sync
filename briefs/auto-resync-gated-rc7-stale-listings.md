@@ -80,10 +80,10 @@ que a segurança do dado seja provada antes de agir.
 - F4: O safety-check do rclone compara o scan atual de Path1 contra o baseline `.lst`; enquanto o baseline
   não for reconstruído (via resync), o abort persiste — deletar só cópias stale de um lado não resolve. —
   basis: retrieved (Brief-pai F4, 2026-08-26).
-- F5: O rclone tem um modo próprio de retomada (`--recover`), que volta à listagem da última rodada boa
+- F5: O rclone tem um modo próprio de retomada (`--recover`), que volta a uma listagem de reserva
   depois de uma interrupção. Ensaios: retomou e propagou a exclusão feita no intervalo (pastas locais e pasta
-  descartável no Proton); manteve as paradas de C1 (pastas locais). Sem essa listagem, não ajuda; ela falta
-  só até a segunda rodada boa da pasta. — basis: retrieved (documentação do rclone e ensaios v1.76.1, #92,
+  descartável no Proton); manteve as paradas de C1 (pastas locais). Sem reserva, não ajuda; e a que ele guarda é a
+  da penúltima rodada boa, não a da última. — basis: retrieved (documentação do rclone e ensaios v1.76.1, #92,
   2026-12-29).
 - F6: Incidente-instância: folder grande (~105k arquivos), queda de rede mid-bisync, travado ~38h até
   `--resync` manual; a recuperação manual transferiu 0 B e fez 0 deleções (o caso benigno que este Brief
@@ -94,8 +94,8 @@ que a segurança do dado seja provada antes de agir.
   retrieved (ADR-016, 2026-08-27).
 
 ## Deliberate exclusions (from the dossier)
-- Aceitar, sem registro, a divergência "arquivo existe só no disco" — não adotada agora: com a retomada de F5,
-  sobra só a pasta nova cortada antes da segunda rodada boa. Reabre quando uma pasta com a retomada ligada
+- Aceitar, sem registro, a divergência "arquivo existe só no disco" — não adotada agora: com a retomada,
+  sobra só a pasta que perdeu o registro da última rodada boa. Reabre quando uma pasta com a retomada ligada
   for reprovada no pre-check só por arquivos a mais no disco. — recomendação do agente, 2026-12-29.
 - Candidato de pre-check "comparação top-level de árvores" (a direção original do item de tracker) —
   carried-narrowed → NÃO adotado como o gate: é um PROXY raso que deixa passar divergência aninhada,

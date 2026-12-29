@@ -5,7 +5,7 @@ com EXATAMENTE os flags que o daemon usaria — transcrevê-los à mão daria um
 veredito que não corresponde ao que o daemon faz (o gap que #94 cura).
 
 O extract é refactor puro; estes testes pinam isso: o cmd que `bisync_folder`
-efetivamente executa é o do builder (mais `--resync` apenas no first-run).
+efetivamente executa é o do builder (mais `--resync` no first-run ou `--recover` na rodada normal).
 """
 from __future__ import annotations
 
@@ -25,7 +25,12 @@ from drive_sync.config import (
     RcloneConfig,
     WatcherConfig,
 )
-from drive_sync.sync_engine import RcloneEngine, _state_marker_for, remote_uri_for
+from drive_sync.sync_engine import (
+    _RESERVE_OK,
+    RcloneEngine,
+    _state_marker_for,
+    remote_uri_for,
+)
 
 
 def _app(max_lock_seconds: int = 3600) -> AppConfig:
@@ -60,7 +65,7 @@ async def _executed_cmd(app: AppConfig, folder: FolderConfig, first_run: bool):
     if first_run:
         marker.unlink(missing_ok=True)
     else:
-        marker.touch()
+        marker.write_text(_RESERVE_OK)
 
     captured: list[list[str]] = []
 

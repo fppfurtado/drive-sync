@@ -18,7 +18,7 @@ Architecture/Data-model/Interfaces/Tech-choices. Só as decisões de design que 
 questions do Brief genuinamente exigem, mais o cross-cutting de observabilidade.
 
 **Approach:** `--recover` faz o rclone retomar sozinho da última rodada boa (D7). Quando não há
-essa listagem, vale o gate: dentro do branch `rc != 0` de `bisync_folder` (F5), quando o stderr casa a
+essa listagem, vale o gate: dentro do branch `rc != 0` de `bisync_folder`, quando o stderr casa a
 assinatura stale-listings, o engine tenta uma auto-recuperação **gated por dry-run**:
 prova que `--resync` é união no-op (0 transfers / 0 deletes) e só então reconstrói o
 baseline com o `--resync` real; senão permanece degradado (caminho de hoje). Guard de
@@ -30,7 +30,7 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
 
 - **D1 — Onde a exceção abre: em `sync_engine.bisync_folder`, no branch `rc != 0`, gated por
   assinatura stale-listings.** Só `bisync_folder` tem o cmd + flags + excludes + marker
-  live e git_handling-aware (F3/F5); reconstruir o baseline exige re-invocar EXATAMENTE esse
+  live e git_handling-aware (F3); reconstruir o baseline exige re-invocar EXATAMENTE esse
   cmd. Segue o split do repo "sync_engine faz a mecânica rclone, daemon sinaliza". **NÃO**
   levanta erro tipado ao daemon (diferente de `StuckJobError`/`AuthDegradedError`): a
   recuperação re-invoca o cmd local, então mora onde o cmd é montado — não no daemon.
@@ -90,19 +90,21 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   provando no-op antes de qualquer `--resync` real).
 
 - **D7 — `--recover` na rodada normal de bisync**, quando o kill-switch de D5 está ligado (sem
-  knob novo). `bisync_folder` o acrescenta só quando a chamada não leva `--resync`: a primeira
-  sincronização, o gate e o `--dry-run-resync` seguem com os comandos de hoje. Depois de uma interrupção, o rclone volta à
-  listagem da última rodada boa (`.lst-old`) e segue as regras de uma rodada normal, sem
-  `--resync`. Seguem valendo `too many deletes` e a parada por pasta vazia. Sem `--resilient`:
-  nos ensaios, `--recover` sozinho cobriu também a falha de envio de um arquivo.
-  - **Sem `.lst-old`**, o abort segue rc=7 stale-listings e cai no gate (D2), inalterado.
-  - **Primeira sincronização** (marker ausente): inalterada, `--resync` a cada ciclo até concluir.
-  - **Trava vencida** (ADR-022): deixa de levar a rc=7 quando há `.lst-old`.
-  - **Pasta vazia:** o abort do rclone (`Empty current Path1 listing`) também pede `--resync`,
-    casa a assinatura stale-listings e vai ao gate, que reprova porque tudo está só no remoto.
-    Quando os arquivos voltam, a rodada normal retoma sem depender do guard. Sem aviso próprio.
-  - **Listagem defasada:** `.lst-old` se renova a cada rodada normal bem-sucedida. Nos ensaios
-    com ela anterior ao último `--resync`, nenhum arquivo se perdeu.
+  knob novo) e a reserva é a última rodada boa. `bisync_folder` o acrescenta só quando a chamada
+  não leva `--resync`: a primeira sincronização, o gate e o `--dry-run-resync` ficam sem ele.
+  Depois de uma interrupção, o rclone volta à reserva (`.lst-old`) e segue as regras de uma rodada
+  normal, sem `--resync`. Seguem valendo `too many deletes` e a parada por pasta vazia. Sem
+  `--resilient`: nos ensaios, `--recover` sozinho cobriu também a falha de envio de um arquivo.
+  - **Reserva = última rodada boa.** O rclone deixa em `.lst-old` a penúltima, e retomar dela
+    esqueceria a última rodada: um arquivo restaurado poderia ser apagado. Ao fim de cada rodada
+    bem-sucedida, com ou sem `--resync`, o daemon copia `.lst` para `.lst-old` e registra isso no
+    marker do par. Marker sem o registro (versão anterior, ou cópia que falhou, com aviso no log)
+    não leva `--recover`.
+  - **Sem reserva**, o abort segue rc=7 stale-listings e cai no gate (D2), inalterado.
+  - **Com reserva**, só `cannot find prior … listings` (reserva sumiu) vai ao gate. Os demais
+    aborts que pedem `--resync` (falha de envio, pasta vazia) são retomados na rodada seguinte à
+    solução da causa.
+  - **Trava vencida** (ADR-022): deixa de levar a rc=7 quando há reserva.
 
 ### Cross-cutting
 
@@ -202,6 +204,9 @@ pytest persistido (regressão), no padrão de `tests/`.
     registrar a retomada."
   - "IF o disco perdeu mais da metade dos arquivos ou ficou vazio, THEN o SISTEMA SHALL NOT
     apagar nada no remoto."
+  - "WHEN um arquivo apagado e sincronizado antes do corte é restaurado depois dele, em qualquer
+    dos lados, o SISTEMA SHALL mantê-lo nos dois lados."
+  - "IF o marker do par não registra a reserva, THEN o comando SHALL NOT conter `--recover`."
   - "WHERE `auto_resync_stale_listings: false`, o comando SHALL NOT conter `--recover`."
   - depends on: SP-T3
 

@@ -13,15 +13,21 @@
 
 ## Decisão
 
-A rodada normal de bisync leva `--recover`. O rclone guarda uma listagem de reserva de uma rodada boa (`.lst-old`) e,
-quando a atual se perdeu, volta a ela e segue as regras de uma rodada normal.
+A rodada normal de bisync leva `--recover`: quando a listagem atual se perdeu, o rclone volta à de reserva
+(`.lst-old`) e segue as regras de uma rodada normal.
 
+- **A reserva é a última rodada boa, e quem garante é o daemon.** O rclone deixa em `.lst-old` a *penúltima*;
+  retomar dela esquece a última rodada e pode apagar um arquivo restaurado (reproduzido). Por isso, ao fim de
+  cada rodada bem-sucedida, `_renew_reserve` copia `.lst` para `.lst-old` e o marker do par registra o feito.
+  Sem esse registro, a rodada vai sem `--recover`.
 - **Onde entra:** só em `bisync_folder`, quando a chamada não leva `--resync`. A primeira sincronização, o gate
   e o `--dry-run-resync` não o levam.
+- **Gate do ADR-019:** atua quando não há reserva. Com ela, uma falha de envio ou uma pasta vazia não passam
+  pelo gate; a rodada seguinte à solução da causa retoma.
 - **Kill-switch:** o mesmo `rclone.auto_resync_stale_listings`; `false` desliga a retomada e o gate.
-- **Sem `.lst-old`** (até a segunda rodada boa da pasta), o abort segue para o gate do ADR-019.
 - **Journal:** `[BISYNC_AUTORESYNC] resumed (última rodada boa)`. Token diferente do `recovered` do gate, porque
-  a retomada transfere e apaga legitimamente.
+  a retomada transfere e apaga legitimamente. A linha falta se a rodada que voltou à reserva falhar por outro
+  motivo e só a seguinte concluir.
 
 ## Por que é seguro
 
@@ -35,19 +41,20 @@ anterior, então distingue. Ensaios com rclone v1.76.1, matando o processo no me
 | Mais da metade apagada no disco | rc=7 | para em `too many deletes` |
 | Disco vazio | rc=7 | para (rc=7), nada apagado; retoma quando os arquivos voltam |
 
-A primeira linha foi repetida no Proton, em pasta descartável, com `--recover --resilient`. As outras são de
+A primeira linha foi repetida no Proton, em pasta descartável, com `--recover --resilient` e a reserva do próprio
+rclone. As outras são de
 pastas locais. Regressão em `tests/test_recover_last_good.py`.
 
 ## Limites aceitos
 
 - Arquivo que subiu na rodada cortada e foi apagado do disco antes da seguinte **volta ao disco**: o registro
   é anterior a ele. Risco delegado pelo operador e aprovado no Spec em 2026-12-29.
-- `.lst-old` pode ser anterior ao último `--resync`, até a próxima rodada normal. No ensaio desse caso, nenhum
-  arquivo se perdeu.
+- **Bisync rodado à mão**, fora do daemon, com o mesmo cache: a reserva fica uma rodada atrás até a próxima
+  rodada do daemon.
 
 ## Alternativas consideradas
 
-- **O gate aceitar "arquivo existe só no disco":** serviria só à pasta nova cortada antes da segunda rodada boa.
+- **O gate aceitar "arquivo existe só no disco":** serviria só à pasta que perdeu a reserva.
   Reabre se uma pasta com a retomada ligada for reprovada no gate só por arquivos a mais no disco.
 - **`--resilient` junto:** sem ganho nos ensaios; `--recover` sozinho cobriu também a falha de envio de um
   arquivo.

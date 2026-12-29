@@ -17,6 +17,7 @@ import hashlib
 import logging
 import os
 import re
+import shutil
 import time
 from collections import deque
 from pathlib import Path
@@ -30,6 +31,10 @@ log = logging.getLogger(__name__)
 # zera os tokens cached quando ≥2 instâncias rclone init-ializam em paralelo
 # (rclone#7381, ADR-001). Pode ser removido se o backend migrar para lib/oauthutil.
 _rclone_lock = asyncio.Lock()
+
+# Foto dos `.lst` tirada DENTRO do lock, ao começar o bisync corrente: outro folder
+# pode concluir enquanto este espera a vez. Vale até o próximo `await` do chamador.
+_listings_at_start: dict[Path, int] = {}
 
 # #61 / SP-T7 (J4): força o campo `2fa` do backend protondrive a vazio em TODA
 # invocação rclone. Um `2fa` estático persistido no rclone.conf é inútil no cold
@@ -304,6 +309,7 @@ _STALE_LISTINGS_RE = re.compile(
 
 # Aviso (NOTICE, no stderr) de que `--recover` voltou à listagem da última rodada
 # boa (ADR-024, #92).
+_NO_PRIOR_RE = re.compile(r"cannot find prior Path1 or Path2 listings")
 _RESUMED_RE = re.compile(r"Reverting to prior backup")
 
 
@@ -397,6 +403,49 @@ def _state_marker_for(local: Path, remote: str) -> Path:
     return _bisync_state_dir() / f"drive-sync.{key}.initialized"
 
 
+# Conteúdo do marker quando `.lst-old` é a última rodada boa (ADR-024). Marker sem
+# isso (vazio, de versão anterior) não autoriza `--recover`.
+_RESERVE_OK = "reserve=last-good\n"
+
+
+def _listing_mtimes() -> dict[Path, int]:
+    """Instante de gravação de cada `.lst` do cache de bisync."""
+    out: dict[Path, int] = {}
+    for p in _bisync_state_dir().glob("*.path[12].lst"):
+        try:
+            out[p] = p.stat().st_mtime_ns
+        except FileNotFoundError:
+            continue
+    return out
+
+
+def _renew_reserve() -> bool:
+    """Faz `.lst-old` espelhar a rodada que acabou de concluir (ADR-024).
+
+    O rclone deixa em `.lst-old` a PENÚLTIMA rodada boa; retomar dela esqueceria a
+    última e poderia apagar um arquivo restaurado. O nome da listagem depende da
+    versão do rclone, então o par é o que mudou desde o começo da rodada. Se não
+    mudou exatamente um par, ou em erro de disco → False, e `--recover` fica fora.
+    """
+    try:
+        changed = sorted(p for p, m in _listing_mtimes().items() if _listings_at_start.get(p) != m)
+        if len(changed) != 2:
+            return False
+        lst1, lst2 = changed
+        if lst1.name[: -len("1.lst")] != lst2.name[: -len("2.lst")]:
+            return False
+        staged = []
+        for lst in (lst1, lst2):
+            tmp = lst.with_name(lst.name + "-old.tmp")
+            shutil.copy2(lst, tmp)
+            staged.append((tmp, lst.with_name(lst.name + "-old")))
+        for tmp, old in staged:
+            os.replace(tmp, old)
+    except OSError:
+        return False
+    return True
+
+
 def remote_uri_for(folder: FolderConfig, app: AppConfig, sub: str | None = None) -> str:
     """Monta a URI rclone: `<remote>:<root>/<subpath>[/<extra>]`."""
     parts = [app.rclone.remote_root, folder.remote_subpath]
@@ -422,6 +471,9 @@ async def _run(cmd: list[str], timeout: float | None = None) -> tuple[int, str, 
     """
     log.debug("Executando: %s", " ".join(cmd))
     async with _rclone_lock:
+        if "bisync" in cmd:
+            _listings_at_start.clear()
+            _listings_at_start.update(_listing_mtimes())
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
@@ -663,10 +715,14 @@ class RcloneEngine:
             # Primeira execução: precisa de --resync.
             log.info("[%s] Primeira sincronização — executando --resync.", folder.name)
             round_cmd = cmd + ["--resync"]
-        elif self.app.rclone.auto_resync_stale_listings:
+        elif (
+            self.app.rclone.auto_resync_stale_listings
+            and marker.read_text() == _RESERVE_OK
+        ):
             # Depois de uma interrupção, retoma da última rodada boa pelas regras de
-            # uma rodada normal (ADR-024). Sem `.lst-old`, o abort cai no gate abaixo.
+            # uma rodada normal (ADR-024). Sem reserva, o abort cai no gate abaixo.
             round_cmd = cmd + ["--recover"]
+        can_resume = "--recover" in round_cmd
 
         rc, _out, err = await _run(round_cmd, timeout=timeout)
         if rc != 0:
@@ -700,6 +756,9 @@ class RcloneEngine:
             if (
                 self.app.rclone.auto_resync_stale_listings
                 and _is_stale_listings(err)
+                # Com reserva, só "cannot find prior" (reserva sumiu) precisa do gate;
+                # nos demais aborts a próxima rodada retoma sozinha.
+                and (not can_resume or _NO_PRIOR_RE.search(err))
                 and marker not in self._autoresync_attempted
             ):
                 self._autoresync_attempted.add(marker)
@@ -738,7 +797,14 @@ class RcloneEngine:
                 "[%s] [BISYNC_AUTORESYNC] resumed (última rodada boa)", folder.name
             )
 
-        marker.touch()
+        renewed = _renew_reserve()
+        if not renewed:
+            log.warning(
+                "[%s] reserva da última rodada boa não renovada — uma interrupção "
+                "na próxima rodada não será retomada via --recover (ADR-024)",
+                folder.name,
+            )
+        marker.write_text(_RESERVE_OK if renewed else "")
         self._autoresync_attempted.discard(marker)
         log.info("[%s] bisync concluído com sucesso.", folder.name)
         return True

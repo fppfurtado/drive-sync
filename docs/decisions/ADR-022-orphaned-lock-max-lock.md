@@ -62,9 +62,9 @@ Fluxo completo: `run com --max-lock morre → lock para de renovar → após a j
 passado → próximo ciclo remove lock + deleta listings → rc=7 → ADR-019 dry-run no-op → --resync →
 sucesso` (caso benigno). MTTR: janela + 1 ciclo de recuperação, contra horas/`rm` manual.
 
-**Com registro da última rodada boa (`.lst-old`), o fluxo é outro ([ADR-024](ADR-024-retomar-ultima-rodada-boa.md)):**
-o ciclo que ultrapassa a trava vencida volta a esse registro e conclui como rodada normal, sem rc=7. O fluxo
-acima vale quando ele não existe. A dependência de `auto_resync_stale_listings=true` vale nos dois.
+**Com reserva da última rodada boa, o fluxo é outro ([ADR-024](ADR-024-retomar-ultima-rodada-boa.md)):**
+o ciclo que ultrapassa a trava vencida volta a ela e conclui como rodada normal, sem rc=7. O fluxo
+acima vale quando ela não existe. A dependência de `auto_resync_stale_listings=true` vale nos dois.
 
 ## Migração one-time (pré-existentes)
 
