@@ -17,7 +17,10 @@ Passar `--protondrive-replace-existing-draft=true` em toda chamada do rclone, vi
 (constante `_REPLACE_STALE_DRAFT`), o mesmo ponto único do [ADR-017](ADR-017-campo-2fa-nunca-persistido-flag-override.md).
 
 O flag vem **antes** dos `rclone.global_flags`. No rclone vence a última ocorrência, então
-`--protondrive-replace-existing-draft=false` no config desliga o comportamento, sem knob novo.
+`--protondrive-replace-existing-draft=false` em `rclone.global_flags` (`config.yaml`) desliga o
+comportamento, sem knob novo. Só a forma com `=` funciona: `false` como item separado da lista vira
+comando desconhecido e derruba toda chamada. O valor no `rclone.conf` é ignorado, porque a linha de
+comando tem precedência.
 
 ## Por que é seguro
 
@@ -41,15 +44,27 @@ por outro cliente não foi testado, só lido no código.
 
 ## Consequências
 
-- **Positiva:** um envio interrompido se resolve na tentativa seguinte, sem ação manual.
-- **Não conserta** o que interrompe o envio, nem o rc=7 de um job morto pelo limite de tempo (#92).
+- **Positiva:** a retentativa do rclone, na mesma execução, substitui o rascunho e conclui o envio; um
+  erro transitório deixa de abortar o folder. Vale também para rascunhos deixados por execuções
+  anteriores.
+- **Não conserta o depois do aborto:** se a execução abortar mesmo assim (ou for morta pelo limite de
+  tempo), o bisync já inicializado fica em rc=7, e o auto-resync recusa enquanto faltar arquivo (#92).
+- **Risco de travamento em arquivos acima de 4 MB.** No Proton-API-Bridge v1.0.5, cada falha de envio de
+  um arquivo com mais de um bloco prende até 7 das 20 vagas de upload do processo
+  ([rclone#10224](https://github.com/rclone/rclone/issues/10224), correção aberta em
+  rclone/Proton-API-Bridge#8). Sem o flag, a retentativa parava em `a draft exist` e a execução
+  terminava. Com ele, o rclone continua tentando, e cerca de 3 falhas dessas na mesma execução podem
+  travá-lo. O travamento segura a fila de todos os folders (ADR-001) até o limite de tempo (ADR-018, 2h
+  por default; **sem limite se `max_job_runtime_seconds: 0`**). Arquivos de até 4 MB não são afetados.
+  Neste host, em 2026-12-29, 540 de 135.391 arquivos (0,4%) passavam de 4 MB.
 - **Envio simultâneo por outro cliente:** se outro aparelho estiver enviando o mesmo arquivo, para o
   mesmo caminho, no mesmo instante, o rascunho dele é apagado e o envio dele falha. Há também uma janela
   curta em que esse envio pode terminar entre a consulta e a exclusão; nesse caso a cópia dele no Proton
   é apagada, sem passar pela lixeira. Aceito: exige o mesmo caminho no mesmo instante, e o daemon é o
   escritor normal da pasta `Sync` (ADR-001 serializa as chamadas dele).
 
-**Reabre a decisão:** um segundo escritor regular na mesma pasta remota, ou mudança do flag no rclone.
+**Reabre a decisão:** `[STUCK_JOB]` recorrente com `502` em `storage/blocks`; a chegada da correção do
+rclone#10224 (elimina o risco de travamento); um segundo escritor regular na mesma pasta remota, ou mudança do flag no rclone.
 
 ## Alternativas consideradas
 
