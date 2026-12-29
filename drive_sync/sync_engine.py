@@ -17,12 +17,14 @@ import hashlib
 import logging
 import os
 import re
+import tempfile
 import time
 from collections import deque
 from pathlib import Path
 
 from .config import AppConfig, FolderConfig
 from .exclude_presets import default_excludes_for_code
+from .listing_diff import Divergence, ListingParseError, classify_dry_run
 
 log = logging.getLogger(__name__)
 
@@ -312,23 +314,21 @@ def _is_stale_listings(stderr: str) -> bool:
     return _STALE_LISTINGS_RE.search(stderr) is not None
 
 
-# Desfechos de `_attempt_gated_autoresync` (ADR-019 emenda #86). Distinguem, para o
-# caller, POR QUE a auto-recuperação não recuperou — o que decide se o guard de
-# 1-tentativa (D4) é liberado ou mantido latcheado:
-#   RECOVERED     — `--resync` real reconstruiu o baseline (rc==0) → sucesso.
-#   DIVERGENT     — dry-run provou divergência (transfer/delete) → mantém o latch
-#                   (anti-thrash D4: não re-roda o dry-run a cada ciclo num folder
-#                   genuinamente divergente).
-#   RESYNC_FAILED — dry-run provou no-op mas o `--resync` real falhou por rc≠0 (ex.:
-#                   `connection refused` / 5xx NÃO classificado como AuthDegradedError,
-#                   devolvido como rc cru por `_run`). A prova no-op já passou → a falha
-#                   é de EXECUÇÃO (transitória), não divergência → LIBERA o guard para
-#                   re-tentar no próximo ciclo (D6, emenda #86; simétrico ao discard do
-#                   caminho de exceção). Sem isso, um blip transitório barra a
-#                   auto-recuperação até o restart (incidente `home-bin` 2026-09-07).
+# Desfechos de `_attempt_gated_autoresync` (ADR-019). Só `divergent` é veredito sobre
+# os dados, e só ele mantém o guard de 1-tentativa; os outros dois são falha de
+# execução (ex.: rede), que o próximo ciclo re-tenta.
 _AUTORESYNC_RECOVERED = "recovered"
 _AUTORESYNC_DIVERGENT = "divergent"
+_AUTORESYNC_INCONCLUSIVE = "inconclusive"
 _AUTORESYNC_RESYNC_FAILED = "resync_failed"
+
+# Quantos paths de cada tipo o log do `divergent` cita.
+_AUTORESYNC_EXAMPLES = 3
+
+
+def _describe(count: int, what: str, paths: list[str]) -> str:
+    shown = ", ".join(repr(p) for p in paths[:_AUTORESYNC_EXAMPLES])
+    return f"{count} {what}" + (f" (ex.: {shown})" if shown else "")
 
 
 # Assinatura too-many-deletes do bisync (#52): safety abort do rclone quando o scan
@@ -350,28 +350,6 @@ def _is_too_many_deletes(stderr: str) -> bool:
     rc=1 do playbook de recuperação.
     """
     return _TOO_MANY_DELETES_RE.search(stderr) is not None
-
-
-# Parse do `bisync --resync --dry-run` (SP-T1 · SP-T4 · ADR-019): prova união
-# no-op. Como `--resync` é união (nunca deleta — F2), cada operação que o resync
-# real faria aparece no dry-run como uma linha `... as --dry-run is set`; o bloco
-# de stats fecha em `Transferred: 0 B / 0 B` no caso no-op. rc do dry-run é sempre
-# 0 (inútil como sinal). Amostras reais em docs/spikes/SP-T1-autoresync-dryrun-parse.md.
-_DRYRUN_WOULD_MUTATE_RE = re.compile(r"as --dry-run is set")
-_DRYRUN_ZERO_BYTES_RE = re.compile(r"Transferred:\s+0 B / 0 B")
-
-
-def _dryrun_resync_is_noop(output: str) -> bool:
-    """True se a saída de `bisync --resync --dry-run` prova união no-op (data-safe).
-
-    Requer AMBOS os sinais (SP-T1): NENHUMA linha `as --dry-run is set` (cada uma
-    seria uma cópia que o resync real faria) E o bloco `Transferred: 0 B / 0 B`.
-    Fail-safe por construção (C2/S2): ausência de qualquer sinal — output vazio,
-    formato inesperado, ou ≥1 would-be-mutation — retorna False → NÃO auto-recupera.
-    """
-    if _DRYRUN_WOULD_MUTATE_RE.search(output) is not None:
-        return False
-    return _DRYRUN_ZERO_BYTES_RE.search(output) is not None
 
 
 def _bisync_state_dir() -> Path:
@@ -539,27 +517,44 @@ class RcloneEngine:
     async def _attempt_gated_autoresync(
         self, folder: FolderConfig, base_cmd: list[str], timeout: float | None
     ) -> str:
-        """Auto-recuperação gated de rc=7 stale-listings (ADR-019, #47).
+        """Auto-recuperação gated de rc=7 stale-listings (ADR-019, #47, #92).
 
-        Prova, via `--resync --dry-run`, que o resync seria união no-op (data-safe,
-        C2) ANTES de reconstruir o baseline com o `--resync` real. Divergência ou
-        dry-run ambíguo → NÃO age (fail-safe: permanece degradado). `base_cmd` é o
-        cmd de bisync SEM `--resync` (flags/excludes live, git_handling-aware).
-        NÃO toca o marker (o tail de sucesso do caller faz). O guard de 1-tentativa
-        e a limpeza do marker são responsabilidade do caller.
-
-        Retorna o desfecho (ADR-019 emenda #86) que o caller usa para decidir o guard:
-        `_AUTORESYNC_RECOVERED` (rc==0, sucesso) · `_AUTORESYNC_DIVERGENT` (dry-run
-        provou divergência → caller mantém o latch) · `_AUTORESYNC_RESYNC_FAILED`
-        (dry-run no-op mas `--resync` real falhou rc≠0 → caller LIBERA o guard).
+        Só roda o `--resync` real se um dry-run provar, pelas listagens, que ele no
+        máximo ENVIA itens que só existem no disco (`Divergence.upload_only`). O
+        dry-run usa um workdir temporário: o cache real fica intocado. `base_cmd` é
+        o cmd de bisync com flags/excludes live (git_handling-aware). NÃO toca o
+        marker nem o guard: o caller decide pelo desfecho retornado.
         """
         log.info("[%s] [BISYNC_AUTORESYNC] attempted (rc=7 stale-listings)", folder.name)
-        _rc, out, err = await _run(base_cmd + ["--resync", "--dry-run"], timeout=timeout)
-        if not _dryrun_resync_is_noop(out + err):
+        div: Divergence | None = None
+        err = ""
+        try:
+            with tempfile.TemporaryDirectory(prefix="drive-sync-autoresync-") as tmp:
+                rc, _out, err = await _run(
+                    base_cmd + ["--resync", "--dry-run", "--workdir", tmp],
+                    timeout=timeout,
+                )
+                if rc == 0:
+                    div = await asyncio.to_thread(classify_dry_run, Path(tmp))
+                else:
+                    reason = f"dry-run rc={rc}"
+        except (ListingParseError, OSError) as exc:
+            div, reason = None, str(exc)
+        if div is None:
+            summary, path = _capture_stderr("bisync-autoresync", folder.name, err)
             log.warning(
-                "[%s] [BISYNC_AUTORESYNC] skipped (divergent: dry-run não provou "
-                "união no-op) — permanece degradado, recovery manual (playbook)",
+                "[%s] [BISYNC_AUTORESYNC] skipped (inconclusive: %s): %s "
+                "(full stderr: %s) — re-tenta no próximo ciclo",
+                folder.name, reason, summary, path,
+            )
+            return _AUTORESYNC_INCONCLUSIVE
+        if not div.upload_only:
+            log.warning(
+                "[%s] [BISYNC_AUTORESYNC] skipped (divergent: %s; %s) — permanece "
+                "degradado, recovery manual (playbook rc=7)",
                 folder.name,
+                _describe(len(div.only_path2), "só no remoto", div.only_path2),
+                _describe(len(div.overwrites), "diferentes nos dois lados", div.overwrites),
             )
             return _AUTORESYNC_DIVERGENT
         rc, _o, rerr = await _run(base_cmd + ["--resync"], timeout=timeout)
@@ -572,8 +567,9 @@ class RcloneEngine:
             )
             return _AUTORESYNC_RESYNC_FAILED
         log.info(
-            "[%s] [BISYNC_AUTORESYNC] recovered (baseline reconstruído via --resync)",
-            folder.name,
+            "[%s] [BISYNC_AUTORESYNC] recovered (baseline reconstruído via --resync; "
+            "%d itens só do disco a enviar)",
+            folder.name, len(div.only_path1),
         )
         return _AUTORESYNC_RECOVERED
 
@@ -681,10 +677,10 @@ class RcloneEngine:
                     folder.name,
                 )
             # Auto-recuperação gated de rc=7 stale-listings (ADR-019, #47): quando o
-            # abort é stale-listings E um dry-run prova que o `--resync` seria união
-            # no-op, reconstrói o baseline em vez de ficar degradado indefinidamente.
-            # Exceção RESTRITA ao invariante "bisync errors do NOT auto-recover":
-            # divergência real ou dry-run ambíguo → NÃO age (data-safety C2). Guard
+            # abort é stale-listings E um dry-run prova que o `--resync` no máximo envia
+            # itens do disco, reconstrói o baseline em vez de ficar degradado.
+            # Exceção RESTRITA ao invariante "bisync errors do NOT auto-recover": item
+            # só no remoto, arquivo diferente ou dry-run inconclusivo → NÃO age. Guard
             # de 1-tentativa-por-episódio evita re-disparar o dry-run a cada ciclo.
             if (
                 self.app.rclone.auto_resync_stale_listings
@@ -697,25 +693,20 @@ class RcloneEngine:
                 except Exception:
                     # Attempt abortado por exceção (ex.: AuthDegradedError de storm
                     # remanescente — o mesmo storm que causou o rc=7; ou StuckJobError):
-                    # NENHUM veredito no-op/divergente foi alcançado, então NÃO consumiu
+                    # NENHUM veredito foi alcançado, então NÃO consumiu
                     # a tentativa do episódio. Libera o guard para re-tentar no próximo
                     # ciclo e re-levanta (o daemon trata auth/stuck). Sem este discard,
                     # um blip transitório barraria a auto-recuperação até o restart.
                     self._autoresync_attempted.discard(marker)
                     raise
-                if outcome == _AUTORESYNC_RESYNC_FAILED:
-                    # Falha de EXECUÇÃO do `--resync` real (rc≠0) — ex.: `connection
-                    # refused` / 5xx não-classificado como AuthDegradedError, devolvido
-                    # como rc cru por `_run`. A prova no-op já passou → a falha é
-                    # transitória, NÃO divergência. Libera o guard para re-tentar no
-                    # próximo ciclo (D6/emenda #86, simétrico ao discard do caminho de
-                    # exceção acima). Sem isso, um blip barra a auto-recuperação até o
-                    # restart (incidente `home-bin` 2026-09-07). Permanece degradado
-                    # NESTE ciclo (ADR-005 sinaliza como hoje).
+                if outcome in (_AUTORESYNC_INCONCLUSIVE, _AUTORESYNC_RESYNC_FAILED):
+                    # Falha de execução (ex.: `connection refused`, que `_run` devolve
+                    # como rc cru), não divergência: libera o guard para re-tentar no
+                    # próximo ciclo (D6, D8). Permanece degradado NESTE ciclo.
                     self._autoresync_attempted.discard(marker)
                     return False
                 if outcome != _AUTORESYNC_RECOVERED:
-                    # Divergência genuína (dry-run provou transfer/delete) → mantém o
+                    # Divergência genuína (reprovada pelo critério do gate) → mantém o
                     # latch do episódio (anti-thrash D4: não re-roda o dry-run a cada
                     # ciclo num folder divergente). Permanece degradado.
                     return False

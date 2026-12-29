@@ -156,6 +156,11 @@ def classify_repos(
     return classifications
 
 
+def repo_excludes(classifications: list[RepoClassification]) -> list[str]:
+    """Excludes do bisync para os repos descobertos em pasta `auto` (ADR-008)."""
+    return [f"/{c.repo_subpath}/**" for c in classifications if c.repo_subpath]
+
+
 def detect_repo_mode_flips(
     folder_name: str,
     prev_state: dict[str, str],

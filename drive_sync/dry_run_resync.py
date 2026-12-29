@@ -1,8 +1,9 @@
 """Diagnóstico `--dry-run-resync <folder>` (#94).
 
 Responde, ANTES de qualquer ação, à pergunta que governa o recovery de um abort
-rc=7: **o `--resync` deste folder seria só-adições (seguro) ou sobrescreveria
-conteúdo divergente (destrutivo)?**
+rc=7: **o `--resync` deste folder só enviaria itens do disco (seguro), ou traria
+algo de volta do Proton ou sobrescreveria conteúdo divergente?** O critério é o
+mesmo do gate automático (`Divergence.upload_only`, ADR-019).
 
 Existe porque o playbook manual pedia ao operador (a) um pré-check que só compara
 o top-level — cego para a divergência que de fato decide — e (b) transcrever ~45
@@ -21,6 +22,7 @@ import tempfile
 from pathlib import Path
 
 from .config import AppConfig, FolderConfig
+from .git_handler import classify_repos, repo_excludes
 from .listing_diff import Divergence, ListingParseError, classify_dry_run
 from .sync_engine import (
     AuthDegradedError,
@@ -75,22 +77,29 @@ def render_report(folder_name: str, remote: str, div: Divergence) -> str:
     if div.overwrites:
         lines.append("")
 
-    if div.additive_only:
+    if div.upload_only:
         lines.append("VEREDITO: SÓ-ADIÇÕES — data-safe.")
         lines.append("")
         lines.append(
-            "Nenhum arquivo existe nos dois lados com conteúdo divergente, então o\n"
-            "`--resync` apenas cria — não há como destruir dado. Recovery pelo\n"
-            "playbook rc=7 (deletar o marker do par) é seguro."
+            "Os itens acima só existem no disco: o `--resync` apenas os envia.\n"
+            "Recovery pelo playbook rc=7 (deletar o marker do par) é seguro."
         )
-    else:
+    elif div.overwrites:
         lines.append("VEREDITO: TEM OVERWRITE — NÃO é data-safe.")
         lines.append("")
         lines.append(
-            "Os paths acima existem nos DOIS lados com size/mtime divergente. Um\n"
+            "Arquivos divergentes existem nos DOIS lados com size/mtime diferente. Um\n"
             "`--resync` sobrescreveria o lado perdedor, destruindo aquela versão —\n"
             "e no log isso apareceria como uma inócua `Skipped copy`.\n"
-            "Decida a direção conscientemente antes de agir (branch rc=1 do playbook)."
+            "Decida a direção conscientemente antes de agir (playbook rc=7)."
+        )
+    else:
+        lines.append("VEREDITO: TRAZ DE VOLTA DO PROTON — confira antes de recuperar.")
+        lines.append("")
+        lines.append(
+            "O `--resync` baixaria ao disco os itens que só existem no Proton. Se algum\n"
+            "foi apagado ou movido no disco, apague-o antes no Proton e rode de novo\n"
+            "(playbook rc=7)."
         )
     lines.append("")
     lines.append(f"({div.identical} paths idênticos nos dois lados)")
@@ -102,7 +111,15 @@ async def _classify(
 ) -> tuple[str, Divergence]:
     engine = RcloneEngine(cfg)
     remote = remote_uri_for(folder, cfg)
-    cmd = engine.build_bisync_cmd(folder, folder.local_path, remote)
+    extra_excludes: list[str] = []
+    if folder.git_handling == "auto":
+        classifications = classify_repos(folder, cfg.git)
+        if any(c.repo_subpath == "" for c in classifications):
+            raise DryRunResyncError(
+                f"{folder.local_path} é um repositório git: o daemon não roda bisync nele."
+            )
+        extra_excludes = repo_excludes(classifications)
+    cmd = engine.build_bisync_cmd(folder, folder.local_path, remote, extra_excludes)
     cmd += ["--resync", "--dry-run", "--workdir", str(workdir)]
 
     # Teto de runtime pelo mesmo knob do daemon (ADR-018/#45): um job rclone pode
@@ -110,15 +127,14 @@ async def _classify(
     # Sem teto, um uso scriptado (o exit code é contrato) travaria para sempre.
     timeout = engine._job_timeout(folder)  # noqa: SLF001
     rc, _out, err = await _run(cmd, timeout=timeout)
+    # rc≠0 não prova nada, mesmo que as listagens existam (mesma regra do gate).
+    if rc != 0:
+        raise DryRunResyncError(
+            f"rclone falhou (rc={rc}); nenhum veredito produzido.\n{err.strip()[-800:]}"
+        )
     try:
         div = classify_dry_run(workdir)
     except ListingParseError as exc:
-        # rc≠0 é a causa provável do listing faltante — reporta a causa, não o sintoma.
-        if rc != 0:
-            raise DryRunResyncError(
-                f"rclone falhou (rc={rc}) e não produziu listings utilizáveis.\n"
-                f"{err.strip()[-800:]}"
-            ) from exc
         raise DryRunResyncError(str(exc)) from exc
     return remote, div
 
@@ -126,7 +142,8 @@ async def _classify(
 def run_dry_run_resync(cfg: AppConfig, folder_name: str) -> int:
     """Executa o diagnóstico e imprime o relatório.
 
-    Exit code: 0 = seguro (no-op ou só-adições) · 1 = tem overwrite · 2 = erro.
+    Exit code: 0 = seguro (no-op ou só-adições) · 1 = traz item de volta do Proton
+    ou tem overwrite · 2 = erro, sem veredito.
     O código é o contrato para scripting; o relatório é para o operador.
     """
     folder = next((f for f in cfg.folders if f.name == folder_name), None)
@@ -139,7 +156,7 @@ def run_dry_run_resync(cfg: AppConfig, folder_name: str) -> int:
         try:
             remote, div = asyncio.run(_classify(cfg, folder, Path(tmp)))
         except AuthDegradedError as exc:
-            # NUNCA cair no exit 1: esse código significa "TEM OVERWRITE" e um
+            # NUNCA cair no exit 1: esse código é veredito de divergência e um
             # script o leria como veredito de divergência destrutiva. Uma falha de
             # auth não é veredito algum — é ausência de veredito (exit 2).
             print(
@@ -161,4 +178,4 @@ def run_dry_run_resync(cfg: AppConfig, folder_name: str) -> int:
             return 2
 
     print(render_report(folder.name, remote, div))
-    return 0 if div.additive_only else 1
+    return 0 if div.upload_only else 1

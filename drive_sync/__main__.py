@@ -50,8 +50,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--dry-run-resync",
         metavar="FOLDER",
         help="Diagnóstico (#94): roda `--resync --dry-run` no folder e classifica a "
-             "divergência lendo os listings — só-adições (data-safe) vs tem "
-             "overwrite (destrutivo). Não muta nada. Sai 0 seguro, 1 overwrite, 2 erro.",
+             "divergência lendo os listings — só envia itens do disco "
+             "(seguro) vs traz itens de volta do Proton ou sobrescreve. Não muta nada. "
+             "Sai 0 seguro, 1 divergência, 2 erro.",
     )
     return p
 

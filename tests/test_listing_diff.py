@@ -73,7 +73,7 @@ def test_identical_trees_are_noop(tmp_path):
     div = compare_listings(_entries(tmp_path, "1.lst", body),
                            _entries(tmp_path, "2.lst", body))
     assert div.is_noop
-    assert div.additive_only
+    assert div.upload_only
     assert div.identical == 1
 
 
@@ -87,7 +87,7 @@ def test_file_only_on_one_side_is_additive(tmp_path):
     p2 = _entries(tmp_path, "2.lst",
                   '-  6 - - 2026-08-26T14:19:31.000000000+0000 "comum.txt"\n')
     div = compare_listings(p1, p2)
-    assert div.additive_only is True
+    assert div.upload_only is True
     assert div.is_noop is False
     assert div.only_path1 == ["caldav/.git/objects/86/ff59c"]
     assert div.only_path2 == []
@@ -101,7 +101,7 @@ def test_divergent_size_is_overwrite(tmp_path):
     p2 = _entries(tmp_path, "2.lst",
                   '-   3 - - 2026-08-26T14:19:31.000000000+0000 "conflito.txt"\n')
     div = compare_listings(p1, p2)
-    assert div.additive_only is False
+    assert div.upload_only is False
     assert div.overwrites == ["conflito.txt"]
 
 
@@ -124,7 +124,7 @@ def test_mtime_precision_mismatch_is_not_overwrite(tmp_path):
     p2 = _entries(tmp_path, "2.lst",
                   '-  981416 - - 2026-08-26T14:19:31.000000000+0000 "IPTU.pdf"\n')
     div = compare_listings(p1, p2)
-    assert div.additive_only is True
+    assert div.upload_only is True
     assert div.overwrites == []
     assert div.identical == 1
 
@@ -135,7 +135,7 @@ def test_file_vs_dir_same_path_is_flagged(tmp_path):
                   '-  10 - - 2026-08-26T14:19:31.000000000+0000 "alvo"\n')
     p2 = _entries(tmp_path, "2.lst",
                   'd  -1 - - 2026-08-26T14:19:31.000000000+0000 "alvo"\n')
-    assert compare_listings(p1, p2).additive_only is False
+    assert compare_listings(p1, p2).upload_only is False
 
 
 def test_dir_only_on_one_side_is_additive(tmp_path):
@@ -143,16 +143,16 @@ def test_dir_only_on_one_side_is_additive(tmp_path):
                   'd  -1 - - 2026-08-26T14:19:31.000000000+0000 "novo-dir"\n')
     p2 = _entries(tmp_path, "2.lst", "")
     div = compare_listings(p1, p2)
-    assert div.additive_only is True
+    assert div.upload_only is True
     assert div.only_path1 == ["novo-dir"]
 
 
-def test_both_directions_additive(tmp_path):
+def test_item_only_on_remote_is_not_upload_only(tmp_path):
     p1 = _entries(tmp_path, "1.lst",
                   '-  1 - - 2026-08-26T14:19:31.000000000+0000 "so-local"\n')
     p2 = _entries(tmp_path, "2.lst",
                   '-  1 - - 2026-08-26T14:19:31.000000000+0000 "so-remote"\n')
     div = compare_listings(p1, p2)
-    assert div.additive_only is True
+    assert div.upload_only is False
     assert div.only_path1 == ["so-local"]
     assert div.only_path2 == ["so-remote"]

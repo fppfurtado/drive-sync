@@ -1,7 +1,8 @@
 """Classificação de divergência Path1↔Path2 a partir dos listings do rclone (#94).
 
 Responde à pergunta que governa a decisão de recovery de um abort rc=7:
-**o `--resync` seria só-adições, ou sobrescreveria conteúdo divergente?**
+**o `--resync` só enviaria arquivos do disco, ou traria algo de volta do remoto
+ou sobrescreveria conteúdo divergente?**
 
 Por que os listings e não o texto do log (evidência empírica, rclone v1.74.3):
 
@@ -12,8 +13,8 @@ Por que os listings e não o texto do log (evidência empírica, rclone v1.74.3)
   de uma adição pura inofensiva.
 
 Ou seja: a superfície de texto do dry-run **não carrega** a distinção
-segura/destrutiva. Os listings carregam — um path presente em apenas um lado é
-adição; presente nos dois com metadata divergente é overwrite.
+segura/destrutiva. Os listings carregam: um path só no Path1 seria enviado; só no
+Path2, trazido ao disco; presente nos dois com metadata divergente é overwrite.
 
 Formato do `.lst` (bisync listing v1):
 
@@ -72,13 +73,13 @@ class Divergence:
     identical: int = 0
 
     @property
-    def additive_only(self) -> bool:
-        """True se o resync só CRIA — nenhum conteúdo divergente seria sobrescrito.
+    def upload_only(self) -> bool:
+        """True se o resync no máximo ENVIA itens que só existem no Path1 (local).
 
-        Este é o predicado data-safe. Um resync só-adições não pode destruir dado;
-        um com overwrites destrói o lado perdedor silenciosamente.
+        É o critério do gate de ADR-019 e do diagnóstico manual. Item só no Path2
+        reprova: pode ter sido apagado no disco, e a união o traria de volta.
         """
-        return not self.overwrites
+        return not self.only_path2 and not self.overwrites
 
     @property
     def is_noop(self) -> bool:

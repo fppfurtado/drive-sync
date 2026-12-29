@@ -53,13 +53,13 @@ refutada por um diagnóstico (`debug`) com repro ao vivo (rclone v1.74.3, grid l
    listings** (o `.lck` sinaliza "run anterior crashou"), abortando **`rc=7 stale-listings`** — mesmo
    com listings pristinas.
 3. Logo a recuperação **COMPÕE com o braço rc=7 (ADR-019)**: o rc=7 resultante é auto-recuperado
-   data-safe (dry-run prova união no-op no caso benigno → `--resync` reconstrói; divergência →
+   data-safe (dry-run prova que no máximo se envia do disco → `--resync` reconstrói; divergência →
    permanece degradado, fail-safe). **Dependência dura: `rclone.auto_resync_stale_listings=true`** — com
    ela `false`, `--max-lock` converte o wedge permanente rc=1 num wedge rc=7 (ainda degradado, mas
    diagnosticável/recuperável pelo playbook), não auto-cura.
 
 Fluxo completo: `run com --max-lock morre → lock para de renovar → após a janela, TimeExpires no
-passado → próximo ciclo remove lock + deleta listings → rc=7 → ADR-019 dry-run no-op → --resync →
+passado → próximo ciclo remove lock + deleta listings → rc=7 → ADR-019 dry-run aprovado → --resync →
 sucesso` (caso benigno). MTTR: janela + 1 ciclo de recuperação, contra horas/`rm` manual.
 
 ## Migração one-time (pré-existentes)

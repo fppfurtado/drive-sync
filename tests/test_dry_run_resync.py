@@ -3,7 +3,7 @@
 Cobrem os dois findings do review no-anchor (F1/F2) e o contrato de exit code,
 que é o que um script consome:
 
-    0 = seguro (no-op ou só-adições) · 1 = tem overwrite · 2 = erro / sem veredito
+    0 = seguro · 1 = traz item de volta do Proton ou tem overwrite · 2 = sem veredito
 
 O caso crítico é F1: uma falha de auth NUNCA pode sair com 1 — esse código
 significa "TEM OVERWRITE", e um script o leria como veredito de divergência
@@ -11,6 +11,7 @@ destrutiva quando na verdade não houve veredito algum.
 """
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from unittest.mock import patch
 
@@ -100,6 +101,65 @@ def test_rclone_failure_reports_cause_not_symptom(tmp_path, capsys):
 
     assert rc == 2
     assert "cannot find prior Path1" in capsys.readouterr().out
+
+
+def _fake(rc, path1, path2, seen=None):
+    async def run(cmd, timeout=None):
+        if seen is not None:
+            seen.append(cmd)
+        workdir = Path(cmd[cmd.index("--workdir") + 1])
+        for side, names in ((1, path1), (2, path2)):
+            body = "".join(
+                f'- {size} - - 2026-08-26T14:19:31.000000000+0000 "{name}"\n'
+                for name, size in names.items()
+            )
+            (workdir / f"p.path{side}.lst-dry").write_text(
+                "# bisync listing v1 from 2026-01-01T00:00:00+0000\n" + body
+            )
+        return (rc, "", "ERROR : caiu a rede")
+    return run
+
+
+@pytest.mark.parametrize("path1,path2,code,verdict", [
+    ({"a": 1}, {"a": 1}, 0, "NO-OP"),
+    ({"a": 1, "novo": 1}, {"a": 1}, 0, "SÓ-ADIÇÕES"),
+    ({"a": 1}, {"a": 1, "velho": 1}, 1, "TRAZ DE VOLTA DO PROTON"),
+    ({"a": 1, "novo": 1}, {"a": 1, "velho": 1}, 1, "TRAZ DE VOLTA DO PROTON"),
+    ({"a": 1}, {"a": 2}, 1, "TEM OVERWRITE"),
+    ({"a": 1}, {"a": 2, "velho": 1}, 1, "TEM OVERWRITE"),
+])
+def test_verdict_and_exit_code(tmp_path, capsys, path1, path2, code, verdict):
+    with patch("drive_sync.dry_run_resync._run", _fake(0, path1, path2)):
+        assert run_dry_run_resync(_app(tmp_path), "alvo") == code
+    out = capsys.readouterr().out
+    assert f"VEREDITO: {verdict}" in out or f"VEREDITO: união {verdict}" in out
+    assert ("velho" in out) == ("velho" in path2)
+    assert ("data-safe" in out.replace("NÃO é data-safe", "")) == (verdict == "SÓ-ADIÇÕES")
+
+
+def test_failed_dry_run_with_readable_listings_exits_2(tmp_path, capsys):
+    with patch("drive_sync.dry_run_resync._run", _fake(1, {"a": 1}, {"a": 1})):
+        assert run_dry_run_resync(_app(tmp_path), "alvo") == 2
+    out = capsys.readouterr().out
+    assert "caiu a rede" in out and "VEREDITO" not in out
+
+
+def test_auto_folder_uses_daemon_repo_excludes(tmp_path):
+    app = _app(tmp_path)
+    app.folders[0].git_handling = "auto"
+    subprocess.run(["git", "init", "-q", tmp_path / "data" / "sub" / "repo"], check=True)
+    seen: list[list[str]] = []
+    with patch("drive_sync.dry_run_resync._run", _fake(0, {}, {}, seen)):
+        run_dry_run_resync(app, "alvo")
+    assert "/sub/repo/**" in seen[0]
+
+
+def test_auto_folder_that_is_a_repo_has_no_verdict(tmp_path, capsys):
+    app = _app(tmp_path)
+    app.folders[0].git_handling = "auto"
+    subprocess.run(["git", "init", "-q", tmp_path / "data"], check=True)
+    assert run_dry_run_resync(app, "alvo") == 2
+    assert "não roda bisync" in capsys.readouterr().out
 
 
 # --- F2: o teto de runtime é propagado -------------------------------------

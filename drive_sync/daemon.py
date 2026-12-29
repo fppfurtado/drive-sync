@@ -227,7 +227,7 @@ class SyncDaemon:
         - quando `folder.local_path` é ele próprio um repo (subpath=""), pula bisync
           do restante — o folder inteiro é o repo, já tratado individualmente
         """
-        from .git_handler import classify_repos, detect_repo_mode_flips
+        from .git_handler import classify_repos, detect_repo_mode_flips, repo_excludes
 
         classifications = classify_repos(folder, self.cfg.git)
 
@@ -253,7 +253,7 @@ class SyncDaemon:
             return all_success
 
         # Bisync conteúdo não-repo, excluindo todos os repos classificados.
-        extra_excludes = [f"/{c.repo_subpath}/**" for c in classifications if c.repo_subpath]
+        extra_excludes = repo_excludes(classifications)
         bisync_ok = await self.engine.bisync_folder(folder, extra_excludes=extra_excludes)
         return all_success and bisync_ok
 
