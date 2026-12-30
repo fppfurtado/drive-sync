@@ -11,7 +11,9 @@ requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Você" }]
 dependencies = [
-    "watchdog>=4.0",
+    # 7.1.0 e 7.1.1: com mais pastas que a fila do inotify (16.384), um estouro se
+    # repete para sempre (gorakhargosh/watchdog#1428, corrigido depois da 7.1.1).
+    "watchdog>=4.0,!=7.1.0,!=7.1.1",
     "PyYAML>=6.0",
 ]
 
