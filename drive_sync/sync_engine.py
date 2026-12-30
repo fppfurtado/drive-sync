@@ -325,6 +325,10 @@ _AUTORESYNC_DIVERGENT = "divergent"
 _AUTORESYNC_INCONCLUSIVE = "inconclusive"
 _AUTORESYNC_RESYNC_FAILED = "resync_failed"
 
+# A última rodada boa terminou com o lado vazio (pasta que ganhou o primeiro arquivo):
+# o remoto vazio de agora não é perda.
+_EMPTY_PRIOR_RE = re.compile(r"Empty prior Path[12] listing")
+
 # Quantos paths de cada tipo o log do `divergent` cita.
 _AUTORESYNC_EXAMPLES = 3
 
@@ -518,12 +522,17 @@ class RcloneEngine:
         return True
 
     async def _attempt_gated_autoresync(
-        self, folder: FolderConfig, base_cmd: list[str], timeout: float | None
+        self,
+        folder: FolderConfig,
+        base_cmd: list[str],
+        timeout: float | None,
+        prior_empty: bool = False,
     ) -> str:
         """Auto-recuperação gated de rc=7 stale-listings (ADR-019, #47, #92).
 
         Só roda o `--resync` real se um dry-run provar, pelas listagens, que ele no
-        máximo ENVIA itens que só existem no disco (`Divergence.upload_only`). O
+        máximo ENVIA itens que só existem no disco (`Divergence.upload_only`). Remoto
+        vazio reprova, salvo se já estava vazio na última rodada boa (`prior_empty`). O
         dry-run usa um workdir temporário: o cache real fica intocado. `base_cmd` é
         o cmd de bisync com flags/excludes live (git_handling-aware). NÃO toca o
         marker nem o guard: o caller decide pelo desfecho retornado.
@@ -551,7 +560,7 @@ class RcloneEngine:
                 folder.name, reason, summary, path,
             )
             return _AUTORESYNC_INCONCLUSIVE
-        if not div.upload_only:
+        if not (div.upload_only or (prior_empty and div.remote_emptied)):
             log.warning(
                 "[%s] [BISYNC_AUTORESYNC] skipped (divergent: %s; %s) — permanece "
                 "degradado, recovery manual (playbook rc=7)",
@@ -697,7 +706,10 @@ class RcloneEngine:
             ):
                 self._autoresync_attempted.add(marker)
                 try:
-                    outcome = await self._attempt_gated_autoresync(folder, cmd, timeout)
+                    outcome = await self._attempt_gated_autoresync(
+                        folder, cmd, timeout,
+                        prior_empty=_EMPTY_PRIOR_RE.search(err) is not None,
+                    )
                 except Exception:
                     # Attempt abortado por exceção (ex.: AuthDegradedError de storm
                     # remanescente — o mesmo storm que causou o rc=7; ou StuckJobError):

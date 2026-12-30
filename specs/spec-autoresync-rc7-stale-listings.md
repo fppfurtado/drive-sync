@@ -81,10 +81,11 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   - nenhum **arquivo** existe nos dois lados com tamanho ou data diferente (diferença de
     1s ou mais); data de pasta não conta;
   - nenhum caminho é arquivo num lado e pasta no outro;
-  - o remoto não está vazio enquanto o disco tem itens.
+  - o remoto não está vazio enquanto o disco tem itens, salvo se já estava vazio na última rodada
+    boa (o rclone diz `Empty prior`): é a pasta que ganhou o primeiro arquivo.
 
-  Nomes são comparados em NFC, como o rclone os casa; dois nomes do mesmo lado que só diferem na
-  forma Unicode reprovam. Sem marker (primeira sincronização) o gate não roda: o ciclo seguinte já
+  Nomes são comparados em NFC, como o rclone os casa; se uma listagem trouxer dois nomes
+  que só diferem na forma Unicode, reprova. Sem marker (primeira sincronização) o gate não roda: o ciclo seguinte já
   faz `--resync`.
 
   Itens só no disco não reprovam, em qualquer quantidade. Sem teto de volume: o limite de tempo

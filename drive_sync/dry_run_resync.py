@@ -165,30 +165,30 @@ def run_dry_run_resync(cfg: AppConfig, folder_name: str) -> int:
         print(f"erro: folder {folder_name!r} não existe no config. Conhecidos: {known}")
         return 2
 
-    with tempfile.TemporaryDirectory(prefix="drive-sync-dryrun-") as tmp:
-        try:
+    try:
+        with tempfile.TemporaryDirectory(prefix="drive-sync-dryrun-") as tmp:
             remote, div = asyncio.run(_classify(cfg, folder, Path(tmp)))
-        except AuthDegradedError as exc:
-            # NUNCA cair no exit 1: esse código é veredito de divergência e um
-            # script o leria como veredito de divergência destrutiva. Uma falha de
-            # auth não é veredito algum — é ausência de veredito (exit 2).
-            print(
-                f"erro: autenticação degradada ({exc}) — nenhum veredito produzido.\n"
-                "Recupere a auth primeiro (ADR-003: `rclone config reconnect proton:` "
-                "+ restart, ou aguarde, conforme o kind) e rode de novo."
-            )
-            return 2
-        except StuckJobError as exc:
-            print(
-                f"erro: o dry-run excedeu o teto de runtime ({exc}) e foi morto — "
-                "nenhum veredito produzido.\n"
-                "Aumente `rclone.max_job_runtime_seconds` (ou o override do folder) "
-                "se o folder é legitimamente grande."
-            )
-            return 2
-        except (DryRunResyncError, OSError) as exc:
-            print(f"erro: {exc}")
-            return 2
+    except AuthDegradedError as exc:
+        # NUNCA cair no exit 1: esse código é veredito de divergência e um
+        # script o leria como veredito de divergência destrutiva. Uma falha de
+        # auth não é veredito algum — é ausência de veredito (exit 2).
+        print(
+            f"erro: autenticação degradada ({exc}) — nenhum veredito produzido.\n"
+            "Recupere a auth primeiro (ADR-003: `rclone config reconnect proton:` "
+            "+ restart, ou aguarde, conforme o kind) e rode de novo."
+        )
+        return 2
+    except StuckJobError as exc:
+        print(
+            f"erro: o dry-run excedeu o teto de runtime ({exc}) e foi morto — "
+            "nenhum veredito produzido.\n"
+            "Aumente `rclone.max_job_runtime_seconds` (ou o override do folder) "
+            "se o folder é legitimamente grande."
+        )
+        return 2
+    except (DryRunResyncError, OSError) as exc:
+        print(f"erro: {exc}")
+        return 2
 
     print(render_report(folder.name, remote, div))
     return 0 if div.upload_only else 1

@@ -191,6 +191,24 @@ def test_emptied_remote_is_not_refilled(pair, calls, caplog):
     assert "remoto vazio" in caplog.text
 
 
+@pytest.mark.parametrize("born_empty", [True, False])
+def test_first_file_of_an_empty_folder_is_sent(pair, calls, born_empty):
+    for side in (pair.src, pair.dst):
+        for f in side.iterdir():
+            f.unlink()
+    if born_empty:
+        for state in pair.bisync_dir.iterdir():
+            state.unlink()
+    else:
+        pair.marker.unlink()
+    assert pair.sync(), "baseline vazio"
+    calls.clear()
+    (pair.src / "a.txt").write_text("primeiro\n")
+    assert pair.sync()
+    assert calls == ["dry", "real"]
+    assert (pair.dst / "a.txt").read_text() == "primeiro\n"
+
+
 def test_same_name_in_other_unicode_form_recovers(pair, calls):
     nfc, nfd = "a\u00e7\u00e3o", "ac\u0327a\u0303o"
     (pair.src / nfc).write_text("x\n")

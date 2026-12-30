@@ -272,27 +272,9 @@ class SyncDaemon:
         marcava sucesso e zerava a janela de staleness, mascarando degradação
         real. Simetria com _process_auto, que já agregava.
         """
-        from .git_handler import find_git_repos, is_git_repo, is_linked_worktree
+        from .git_handler import bundle_repos
 
-        root = folder.local_path
-        # Quando a pasta-raiz é um repo, ela própria entra na lista; quando não,
-        # find_git_repos devolve só os subprojetos. Combinamos ambos os casos.
-        repos: list[Path] = []
-        if self.cfg.git.recursive_detection:
-            repos = find_git_repos(root, self.cfg.git.max_recursion_depth)
-        elif is_git_repo(root):
-            repos = [root]
-
-        # Worktrees linkadas fora do bundling (#24): história já vive no repo
-        # principal; bundlá-las duplica GB-escala de estado efêmero.
-        for repo in repos:
-            if is_linked_worktree(repo):
-                log.info(
-                    "[%s] [REPO_SKIP] %s (linked_worktree)",
-                    folder.name, repo.relative_to(root) if repo != root else "<root>",
-                )
-        repos = [r for r in repos if not is_linked_worktree(r)]
-
+        repos = bundle_repos(folder, self.cfg.git)
         if not repos:
             log.info("[%s] Sem repos Git aqui — caindo no fluxo bisync comum.", folder.name)
             return await self.engine.bisync_folder(folder)

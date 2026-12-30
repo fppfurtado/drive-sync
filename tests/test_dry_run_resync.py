@@ -164,6 +164,27 @@ def test_folder_without_bisync_has_no_verdict(tmp_path, capsys, mode):
     assert "não roda bisync" in capsys.readouterr().out
 
 
+def test_bundle_folder_with_only_linked_worktree_is_checked(tmp_path):
+    """Só worktree linkada: o daemon cai no bisync, e o diagnóstico também."""
+    app = _app(tmp_path)
+    app.folders[0].git_handling = "bundle"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", tmp_path / "main"]
+    subprocess.run(["git", "init", "-q", tmp_path / "main"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+    subprocess.run([*git, "worktree", "add", "-q", tmp_path / "data" / "wt"], check=True)
+    with patch("drive_sync.dry_run_resync._run", _fake(0, {"a": 1}, {"a": 1})):
+        assert run_dry_run_resync(app, "alvo") == 0
+
+
+def test_disk_full_exits_2(tmp_path, capsys):
+    def no_space(*_a, **_k):
+        raise OSError(28, "No space left on device")
+
+    with patch("drive_sync.dry_run_resync.tempfile.TemporaryDirectory", no_space):
+        assert run_dry_run_resync(_app(tmp_path), "alvo") == 2
+    assert "No space left" in capsys.readouterr().out
+
+
 def test_missing_rclone_exits_2(tmp_path, capsys):
     app = _app(tmp_path)
     app.rclone.binary = "/nao/existe/rclone"

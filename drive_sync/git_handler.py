@@ -166,7 +166,13 @@ def bundle_repos(folder: FolderConfig, git_cfg: GitConfig) -> list[Path]:
         repos = find_git_repos(folder.local_path, git_cfg.max_recursion_depth)
     elif is_git_repo(folder.local_path):
         repos = [folder.local_path]
-    return [r for r in repos if not is_linked_worktree(r)]
+    kept: list[Path] = []
+    for repo in repos:
+        if is_linked_worktree(repo):
+            log.info("[%s] [REPO_SKIP] %s (linked_worktree)", folder.name, repo)
+        else:
+            kept.append(repo)
+    return kept
 
 
 def repo_excludes(classifications: list[RepoClassification]) -> list[str]:

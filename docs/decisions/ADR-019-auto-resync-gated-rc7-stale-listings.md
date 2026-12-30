@@ -43,7 +43,8 @@ que a segurança do dado seja **provada antes de agir**.
    (`listing_diff.classify_dry_run`). Aprova se e só se nenhum item existe só no remoto e nenhum
    arquivo difere em tamanho ou data nos dois lados. Itens só no disco não reprovam: a união
    apenas os envia. Exceção: remoto vazio com disco cheio reprova, porque perder tudo no remoto pede
-   uma pessoa. O log não serve de prova, porque uma sobrescrita sai nele igual a uma adição.
+   uma pessoa. Não vale quando o remoto já estava vazio na última rodada boa (`Empty prior`); se essa
+   recuperação falhar no meio, a mensagem do ciclo seguinte é outra e a pasta espera uma pessoa. O log não serve de prova, porque uma sobrescrita sai nele igual a uma adição.
 2. **Age só se provado:** roda o `--resync` real, reconstrói o baseline, a pasta retoma na **mesma
    chamada**. Reprovado (`divergent`) → **NÃO age**, permanece degradado + sinalizado.
    Inconclusivo (rc≠0, listagem ausente ou ilegível, erro de disco) → também não age, e o próximo
