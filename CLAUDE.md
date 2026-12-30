@@ -38,9 +38,9 @@ The daemon has four cooperating layers:
 
 **`config.py`** — Loads and validates `~/.config/drive-sync/config.yaml` (XDG). Returns typed dataclasses (`AppConfig`, `FolderConfig`, `RcloneConfig`, etc.). All path strings are expanded via `os.path.expanduser`/`expandvars` at load time.
 
-**`watcher.py`** — Wraps `watchdog.Observer` in a thread, debouncing filesystem events per folder. Posts folder names to an `asyncio.Queue` (thread-safe via `run_coroutine_threadsafe`). `owning_folder()` implements the sub-path deduplication: if `/A` and `/A/B` are both configured, events under `/A/B` only trigger B's job, not A's.
+**`watcher.py`** — Wraps `watchdog.Observer` in a thread, debouncing filesystem events per folder. Posts folder names to an `asyncio.Queue` (thread-safe via `run_coroutine_threadsafe`). `owning_folder()` implements the sub-path deduplication: if `/A` and `/A/B` are both configured, events under `/A/B` only trigger B's job, not A's. B gets no watch of its own (`watch_roots()`): A's recursive watch already covers it and its events are routed to B's job. Registering watches is one inotify call per directory and dominates startup time (#97), so never schedule the same tree twice.
 
-**`daemon.py`** (`SyncDaemon`) — Consumes the queue with N async workers (controlled by `asyncio.Semaphore`). An `_inflight` set prevents two concurrent jobs for the same folder. Also runs a periodic full-sync task at a configurable interval. Handles `SIGTERM`/`SIGINT` for clean systemd shutdown.
+**`daemon.py`** (`SyncDaemon`) — Consumes the queue with N async workers (controlled by `asyncio.Semaphore`). An `_inflight` set prevents two concurrent jobs for the same folder. Also runs a periodic full-sync task at a configurable interval. At startup it waits for the network for at most `watcher.startup_delay_seconds`, moving on as soon as a TCP connection to the Proton API opens (`_wait_for_network`). Handles `SIGTERM`/`SIGINT` for clean systemd shutdown.
 
 **`sync_engine.py`** (`RcloneEngine`) — Executes rclone as a subprocess via `asyncio.create_subprocess_exec`. `bisync_folder()` detects first-run via a local marker file and adds `--resync` automatically. `remote_uri_for()` builds the `<remote>:<root>/<subpath>` URI.
 

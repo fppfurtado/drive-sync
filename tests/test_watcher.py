@@ -1,8 +1,12 @@
 """Tests for watcher.owning_folder — the sub-path deduplication logic."""
+import time
 from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import pytest
 
 from drive_sync.config import FolderConfig
-from drive_sync.watcher import owning_folder
+from drive_sync.watcher import FilesystemWatcher, _DebouncingHandler, owning_folder
 
 
 def _folder(name: str, path: str) -> FolderConfig:
@@ -82,27 +86,128 @@ def test_opened_event_is_ignored():
     from watchdog.events import FileOpenedEvent
     h = _make_handler()
     h.on_any_event(FileOpenedEvent("/home/user/A/.git/config"))
-    assert h._timer is None
+    assert h._timers == {}
 
 
 def test_closed_no_write_event_is_ignored():
     from watchdog.events import FileClosedNoWriteEvent
     h = _make_handler()
     h.on_any_event(FileClosedNoWriteEvent("/home/user/A/.git/HEAD"))
-    assert h._timer is None
+    assert h._timers == {}
 
 
 def test_modified_event_schedules_debounce():
     from watchdog.events import FileModifiedEvent
     h = _make_handler()
     h.on_any_event(FileModifiedEvent("/home/user/A/x.txt"))
-    assert h._timer is not None
-    h._timer.cancel()
+    assert list(h._timers) == ["a"]
+    h._timers["a"].cancel()
 
 
 def test_closed_after_write_event_schedules_debounce():
     from watchdog.events import FileClosedEvent
     h = _make_handler()
     h.on_any_event(FileClosedEvent("/home/user/A/x.txt"))
-    assert h._timer is not None
-    h._timer.cancel()
+    assert list(h._timers) == ["a"]
+    h._timers["a"].cancel()
+
+
+# ---------------------------------------------------------------------------
+# Um watch por árvore (#97)
+# ---------------------------------------------------------------------------
+
+def _roots(folders):
+    from drive_sync.watcher import watch_roots
+    return [f.name for f in watch_roots(folders)]
+
+
+def test_nested_folder_needs_no_watch_of_its_own(tmp_path):
+    (tmp_path / "A/B/C").mkdir(parents=True)
+    (tmp_path / "AB").mkdir()
+    folders = [
+        _folder("c", f"{tmp_path}/A/B/C"),
+        _folder("a", f"{tmp_path}/A"),
+        _folder("ab", f"{tmp_path}/AB"),  # prefixo de string, não subpasta
+    ]
+    assert sorted(_roots(folders)) == ["a", "ab"]
+
+
+def test_folder_reached_by_symlink_keeps_its_watch(tmp_path):
+    (tmp_path / "A").mkdir()
+    (tmp_path / "fora").mkdir()
+    (tmp_path / "A/link").symlink_to(tmp_path / "fora")
+    folders = [_folder("a", f"{tmp_path}/A"), _folder("l", f"{tmp_path}/A/link")]
+    assert _roots(folders) == ["a", "l"]
+
+
+@pytest.fixture
+def observed(tmp_path):
+    """Watcher real (inotify) sobre mãe `A` e filha `A/B`; devolve quem disparou."""
+    started = []
+
+    def _start(dedupe=True):
+        base = tmp_path.resolve()
+        (base / "A/B").mkdir(parents=True)
+        (base / "A/antes.txt").write_text("x")
+        folders = [_folder("a", f"{base}/A"), _folder("b", f"{base}/A/B")]
+        for f in folders:
+            f.debounce_seconds = 0.2
+        cfg = MagicMock(folders=folders)
+        cfg.dedupe.skip_subpaths_of_configured_folders = dedupe
+        w = FilesystemWatcher(cfg, loop=MagicMock(), queue=MagicMock())
+        fired = []
+        with patch.object(_DebouncingHandler, "_fire", lambda self, name: fired.append(name)):
+            w.start()
+            started.append(w)
+
+        def after(act):
+            with patch.object(
+                _DebouncingHandler, "_fire", lambda self, name: fired.append(name)
+            ):
+                act(base)
+                time.sleep(1.0)
+            return sorted(set(fired))
+
+        return w, after
+
+    yield _start
+    for w in started:
+        w.stop()
+
+
+def test_change_in_child_fires_only_child(observed):
+    w, after = observed()
+    assert len(w.observer.emitters) == 1
+    assert after(lambda b: (b / "A/B/novo.txt").write_text("x")) == ["b"]
+
+
+def test_change_in_parent_fires_only_parent(observed):
+    _, after = observed()
+    assert after(lambda b: (b / "A/novo.txt").write_text("x")) == ["a"]
+
+
+def test_move_from_parent_to_child_fires_both(observed):
+    _, after = observed()
+    assert after(lambda b: (b / "A/antes.txt").rename(b / "A/B/antes.txt")) == ["a", "b"]
+
+
+def test_move_event_alone_reaches_origin_and_destination():
+    """O watchdog costuma emitir também o modified da pasta de destino, que mascara
+    o caso no teste real; não quando o destino é a própria raiz da filha."""
+    from watchdog.events import DirMovedEvent
+    folders = [_folder("a", "/home/user/A"), _folder("b", "/home/user/A/B")]
+    h = _DebouncingHandler(
+        folder=folders[0], all_folders=folders,
+        loop=MagicMock(), queue=MagicMock(), dedupe_subpaths=True,
+    )
+    h.on_any_event(DirMovedEvent("/home/user/A/tmp", "/home/user/A/B"))
+    timers = dict(h._timers)
+    for t in timers.values():
+        t.cancel()
+    assert sorted(timers) == ["a", "b"]
+
+
+def test_without_dedupe_both_react(observed):
+    w, after = observed(dedupe=False)
+    assert len(w.observer.emitters) == 2
+    assert after(lambda b: (b / "A/B/novo.txt").write_text("x")) == ["a", "b"]

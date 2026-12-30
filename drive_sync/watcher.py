@@ -9,7 +9,8 @@ Características importantes:
 2. Deduplicação de subpastas configuradas: se /home/user/A e /home/user/A/B
    estão ambas no config, alterações dentro de B não disparam o job de A
    *além* do job de B — caso contrário, B seria sincronizado duas vezes
-   (como sub de A e como tarefa própria).
+   (como sub de A e como tarefa própria). B também não ganha watch próprio: o de A
+   já a cobre, e os eventos dela vão para o job de B.
 
 3. Os jobs são posts em uma asyncio.Queue; o "scheduler" do daemon
    consome essa fila com N workers em paralelo.
@@ -19,7 +20,9 @@ from __future__ import annotations
 import asyncio
 import errno
 import logging
+import os
 import threading
+import time
 from pathlib import Path
 
 from watchdog.events import (
@@ -73,10 +76,33 @@ def owning_folder(path: Path, folders: list[FolderConfig]) -> FolderConfig | Non
     return best
 
 
+def watch_roots(folders: list[FolderConfig]) -> list[FolderConfig]:
+    """Tarefas que precisam de watch próprio: as que nenhuma outra já cobre (#97).
+
+    O watch é recursivo, então o de ~/X já vê tudo sob ~/X/Y. Registrar os dois
+    percorre a árvore duas vezes, e o registro domina o tempo de partida. Uma
+    pasta alcançada por symlink fica com watch próprio: o watchdog não segue
+    symlinks, e o watch da pasta de cima não a veria.
+    """
+    roots: list[FolderConfig] = []
+    for f in sorted(folders, key=lambda f: len(f.local_path.parts)):
+        covered = any(f.local_path.is_relative_to(r.local_path) for r in roots)
+        if not covered or f.local_path.resolve() != f.local_path:
+            roots.append(f)
+    return roots
+
+
 # ---------------------------------------------------------------------------
 # Handler do watchdog que apenas posta na fila (com debounce por tarefa)
 # ---------------------------------------------------------------------------
 class _DebouncingHandler(FileSystemEventHandler):
+    """Recebe os eventos de uma árvore e enfileira a tarefa dona de cada um.
+
+    Com `dedupe_subpaths`, o dono é a tarefa mais específica que cobre o path,
+    que pode ser uma subpasta configurada sem watch próprio (`watch_roots`).
+    Sem ele, só a tarefa `folder` reage.
+    """
+
     def __init__(
         self,
         folder: FolderConfig,
@@ -91,8 +117,24 @@ class _DebouncingHandler(FileSystemEventHandler):
         self.loop = loop
         self.queue = queue
         self.dedupe = dedupe_subpaths
-        self._timer: threading.Timer | None = None
+        self._timers: dict[str, threading.Timer] = {}
         self._lock = threading.Lock()
+
+    def _owner(self, raw_path: str | bytes) -> FolderConfig | None:
+        """Tarefa que deve reagir a uma mudança em `raw_path`; None se ilegível."""
+        path = Path(os.fsdecode(raw_path))
+        try:
+            resolved = path.resolve()
+        except (OSError, RuntimeError):
+            return None
+        if not self.dedupe:
+            return self.folder
+        # Um symlink que aponta para fora de toda tarefa pertence a quem o contém.
+        return (
+            owning_folder(resolved, self.all_folders)
+            or owning_folder(path, self.all_folders)
+            or self.folder
+        )
 
     def on_any_event(self, event: FileSystemEvent) -> None:
         # Leituras não são mudança (#29): watchdog >= 4 emite opened/
@@ -101,34 +143,30 @@ class _DebouncingHandler(FileSystemEventHandler):
         # ritmo do debounce; qualquer leitor externo (ls, IDE) idem.
         if event.event_type in _READ_ONLY_EVENT_TYPES:
             return
-        if event.is_directory:
-            # Eventos de diretório também contam — criação de pasta vazia
-            # é um caso real.
-            pass
-        try:
-            evt_path = Path(event.src_path).resolve()
-        except (OSError, RuntimeError):
-            return
+        # Eventos de diretório também contam — criação de pasta vazia é um
+        # caso real. Um move entre duas tarefas da mesma árvore chega como um
+        # evento só, e as duas mudaram: a da origem e a do destino.
+        owners: dict[str, FolderConfig] = {}
+        for raw_path in (event.src_path, event.dest_path):
+            if raw_path and (owner := self._owner(raw_path)) is not None:
+                owners[owner.name] = owner
+        for owner in owners.values():
+            self._debounce(owner)
 
-        # --- dedupe: se outra tarefa "mais específica" cobre este path,
-        # esta tarefa NÃO deve reagir.
-        if self.dedupe:
-            owner = owning_folder(evt_path, self.all_folders)
-            if owner is not None and owner.name != self.folder.name:
-                # Ignora — quem reage é a tarefa "dona".
-                return
-
+    def _debounce(self, folder: FolderConfig) -> None:
         with self._lock:
-            if self._timer is not None:
-                self._timer.cancel()
-            self._timer = threading.Timer(self.folder.debounce_seconds, self._fire)
-            self._timer.daemon = True
-            self._timer.start()
+            previous = self._timers.get(folder.name)
+            if previous is not None:
+                previous.cancel()
+            timer = threading.Timer(folder.debounce_seconds, self._fire, (folder.name,))
+            timer.daemon = True
+            self._timers[folder.name] = timer
+            timer.start()
 
-    def _fire(self) -> None:
-        log.debug("Debounce expirou para tarefa %r — enfileirando.", self.folder.name)
+    def _fire(self, name: str) -> None:
+        log.debug("Debounce expirou para tarefa %r — enfileirando.", name)
         # Posta na asyncio.Queue de forma thread-safe.
-        asyncio.run_coroutine_threadsafe(self.queue.put(self.folder.name), self.loop)
+        asyncio.run_coroutine_threadsafe(self.queue.put(name), self.loop)
 
 
 # ---------------------------------------------------------------------------
@@ -162,23 +200,32 @@ class FilesystemWatcher:
                 antes do raise (sem watcher parcial: daria falsa sensação
                 de sync em tempo real por folder).
         """
+        dedupe = self.cfg.dedupe.skip_subpaths_of_configured_folders
+        # Sem dedupe, mãe e filha reagem ao mesmo evento: cada uma com seu watch.
+        roots = watch_roots(self._enabled_folders) if dedupe else self._enabled_folders
+        root_names = {f.name for f in roots}
         try:
-            for folder in self._enabled_folders:
+            for folder in roots:
                 handler = _DebouncingHandler(
                     folder=folder,
                     all_folders=self._enabled_folders,
                     loop=self.loop,
                     queue=self.queue,
-                    dedupe_subpaths=self.cfg.dedupe.skip_subpaths_of_configured_folders,
+                    dedupe_subpaths=dedupe,
                 )
                 self.observer.schedule(handler, str(folder.local_path), recursive=True)
+            for folder in self._enabled_folders:
                 log.info(
-                    "Observando %s (debounce=%ds)",
+                    "Observando %s (debounce=%ds%s)",
                     folder.local_path,
                     folder.debounce_seconds,
+                    "" if folder.name in root_names else ", pelo watch da pasta de cima",
                 )
 
+            # O custo está aqui, não no schedule(): um watch por diretório (#97).
+            started = time.monotonic()
             self.observer.start()
+            log.info("Watches registrados em %.1fs.", time.monotonic() - started)
         except OSError as exc:
             if exc.errno not in _WATCH_LIMIT_ERRNOS:
                 raise
