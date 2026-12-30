@@ -198,6 +198,8 @@ watcher:
   queue_size: 2000
   max_concurrent_jobs: 3
   periodic_full_sync_seconds: 3600
+  # Espera máxima pela rede na partida: o daemon segue assim que o Proton
+  # responde. 0 não espera.
   startup_delay_seconds: 30
   # Pasta sem bisync bem-sucedido há > N segundos vira degraded — STATUS agregada
   # via sd_notify + notify-send + log [FOLDER_DEGRADED]. Per-folder, sem pausa

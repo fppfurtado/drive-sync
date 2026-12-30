@@ -30,6 +30,28 @@ log = logging.getLogger(__name__)
 # (provável credencial genuína, reauth pode ser necessário).
 _INFRA_ESCALATE_AFTER = 3
 
+# Sonda de rede da partida (#97): o host da API que o rclone usa. Só abre a
+# conexão TCP; não autentica nem chama o rclone, então não toca ADR-001.
+_NETWORK_PROBE_HOST = "drive-api.proton.me"
+_NETWORK_PROBE_PORT = 443
+_NETWORK_PROBE_TIMEOUT_SECONDS = 3.0
+_NETWORK_PROBE_INTERVAL_SECONDS = 1.0
+
+
+async def _network_reachable(timeout: float) -> bool:
+    """True se uma conexão TCP com a API do Proton abre dentro de `timeout`."""
+    try:
+        _, writer = await asyncio.wait_for(
+            asyncio.open_connection(
+                _NETWORK_PROBE_HOST, _NETWORK_PROBE_PORT, happy_eyeballs_delay=0.25
+            ),
+            timeout,
+        )
+    except (OSError, asyncio.TimeoutError):
+        return False
+    writer.close()
+    return True
+
 
 def _compose_degraded_reason(kind: str, code: int, stderr_tail: str) -> str:
     """Compõe o reason do estado degraded a partir do kind classificado (SP-T4).
@@ -569,11 +591,27 @@ class SyncDaemon:
             self._notifier.watcher_degraded(self._watcher_degraded_reason)
             self._notifier.send_status(self._compose_status_payload())
 
+    async def _wait_for_network(self) -> None:
+        """Espera a rede por até `startup_delay_seconds`, seguindo assim que responde.
+
+        No boot a rede pode ainda não estar de pé; num restart ela já está, e a
+        espera custa uma conexão (#97). Vencido o prazo, segue mesmo assim: o
+        Proton pode estar fora, e o ciclo periódico re-tenta.
+        """
+        limit = self.cfg.watcher.startup_delay_seconds
+        if limit <= 0:
+            return
+        started = time.monotonic()
+        while (remaining := limit - (time.monotonic() - started)) > 0:
+            if await _network_reachable(min(_NETWORK_PROBE_TIMEOUT_SECONDS, remaining)):
+                log.info("Rede disponível após %.1fs.", time.monotonic() - started)
+                return
+            remaining = limit - (time.monotonic() - started)
+            await asyncio.sleep(max(0.0, min(_NETWORK_PROBE_INTERVAL_SECONDS, remaining)))
+        log.warning("Rede sem resposta após %ds; iniciando mesmo assim.", limit)
+
     async def run(self) -> None:
-        # Atraso inicial dá tempo da rede subir (NetworkManager pós-boot).
-        if self.cfg.watcher.startup_delay_seconds > 0:
-            log.info("Aguardando %ds antes de iniciar (rede).", self.cfg.watcher.startup_delay_seconds)
-            await asyncio.sleep(self.cfg.watcher.startup_delay_seconds)
+        await self._wait_for_network()
 
         loop = asyncio.get_running_loop()
 
