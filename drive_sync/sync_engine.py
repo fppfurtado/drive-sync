@@ -153,7 +153,10 @@ def _infra_storm_active() -> bool:
 
 # ADR-012: captura completa de stderr per call-site em ~/.local/state/drive-sync/
 # substituindo o tail-truncate `err.strip()[-N:]` que ocultava causa-raiz.
-_FIRST_ERROR_RE = re.compile(r"^.*ERROR\s*:\s*(.+)$", re.MULTILINE)
+# O aviso de `--track-renames` sai como ERROR em todo `--resync` e nunca é a causa.
+_FIRST_ERROR_RE = re.compile(
+    r"^(?!.*Ignoring --track-renames).*ERROR\s*:\s*(.+)$", re.MULTILINE
+)
 _SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9._-]")
 
 
@@ -554,7 +557,9 @@ class RcloneEngine:
                 "degradado, recovery manual (playbook rc=7)",
                 folder.name,
                 _describe(len(div.only_path2), "só no remoto", div.only_path2),
-                _describe(len(div.overwrites), "diferentes nos dois lados", div.overwrites),
+                "remoto vazio" if div.remote_emptied else _describe(
+                    len(div.overwrites), "diferentes nos dois lados", div.overwrites
+                ),
             )
             return _AUTORESYNC_DIVERGENT
         rc, _o, rerr = await _run(base_cmd + ["--resync"], timeout=timeout)
@@ -649,7 +654,8 @@ class RcloneEngine:
         cmd = self.build_bisync_cmd(folder, local, remote, extra_excludes)
 
         # Primeira execução: precisa de --resync.
-        if not marker.exists():
+        first_run = not marker.exists()
+        if first_run:
             log.info("[%s] Primeira sincronização — executando --resync.", folder.name)
             cmd += ["--resync"]
 
@@ -680,10 +686,12 @@ class RcloneEngine:
             # abort é stale-listings E um dry-run prova que o `--resync` no máximo envia
             # itens do disco, reconstrói o baseline em vez de ficar degradado.
             # Exceção RESTRITA ao invariante "bisync errors do NOT auto-recover": item
-            # só no remoto, arquivo diferente ou dry-run inconclusivo → NÃO age. Guard
+            # só no remoto, arquivo diferente ou dry-run inconclusivo → NÃO age.
+            # Sem marker não há o que provar: o próximo ciclo já roda `--resync`. Guard
             # de 1-tentativa-por-episódio evita re-disparar o dry-run a cada ciclo.
             if (
                 self.app.rclone.auto_resync_stale_listings
+                and not first_run
                 and _is_stale_listings(err)
                 and marker not in self._autoresync_attempted
             ):

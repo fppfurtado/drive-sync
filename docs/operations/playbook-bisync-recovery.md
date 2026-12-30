@@ -73,9 +73,10 @@ Roda o `--resync --dry-run` com os flags/excludes **exatos do daemon** (mesma fo
 - **`VEREDITO: TRAZ DE VOLTA DO PROTON`** → a recuperação baixaria ao disco os itens listados. Confira se algum foi **apagado ou movido no disco**:
   1. se foi, apague esse item no Proton (vai para a lixeira) e rode o diagnóstico de novo;
   2. quando a lista só tiver itens que você quer no disco, siga para a recuperação abaixo. Ela roda o `--resync` sem gate, então traz tudo que estiver na lista.
-- **`VEREDITO: TEM OVERWRITE`** → **NÃO é data-safe.** Os paths listados existem nos dois lados divergentes; o resync sobrescreveria o lado perdedor, destruindo aquela versão. Trate como o [caso rc=1](#recuperação-rc1--too-many-deletes-perigoso): decida a direção conscientemente. Se houver também itens só no Proton, vale para eles o ponto anterior.
+- **`VEREDITO: TEM OVERWRITE`** → **NÃO é data-safe.** Os paths listados existem nos dois lados divergentes; o resync sobrescreveria o lado perdedor, destruindo aquela versão. Apagar o marker faz valer a **versão do disco**. Para cada path, antes disso: se quer a do Proton, baixe-a por cima da do disco; na dúvida, baixe-a para outra pasta e guarde. Se houver também itens só no Proton, vale para eles o ponto anterior.
+- **`VEREDITO: PROTON VAZIO`** → o disco tem itens e a pasta no Proton, nenhum. Descubra por que esvaziou. Se quer o conteúdo de volta lá, siga para a recuperação, que reenvia tudo.
 
-Exit code para scripting: `0` seguro · `1` traz de volta ou tem overwrite · `2` erro, sem veredito.
+Exit code para scripting: `0` seguro · `1` traz de volta, tem overwrite ou Proton vazio · `2` erro, sem veredito.
 
 > **Por que não comparar o top-level à mão.** A versão anterior deste passo mandava comparar `rclone lsf --dirs-only` com `ls -1` — só diretórios, só o primeiro nível. No incidente do `areas` (#92) a divergência estava **quatro níveis abaixo** (`caldav/collections/.git/objects/…`) e esse pré-check teria passado trivialmente, sem tocar na pergunta que de fato decide.
 >

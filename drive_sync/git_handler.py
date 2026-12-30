@@ -156,6 +156,19 @@ def classify_repos(
     return classifications
 
 
+def bundle_repos(folder: FolderConfig, git_cfg: GitConfig) -> list[Path]:
+    """Repos que o modo `bundle` empacota; vazio = a pasta cai no bisync comum.
+
+    Worktrees linkadas ficam fora (#24): a história já vive no repo principal.
+    """
+    repos: list[Path] = []
+    if git_cfg.recursive_detection:
+        repos = find_git_repos(folder.local_path, git_cfg.max_recursion_depth)
+    elif is_git_repo(folder.local_path):
+        repos = [folder.local_path]
+    return [r for r in repos if not is_linked_worktree(r)]
+
+
 def repo_excludes(classifications: list[RepoClassification]) -> list[str]:
     """Excludes do bisync para os repos descobertos em pasta `auto` (ADR-008)."""
     return [f"/{c.repo_subpath}/**" for c in classifications if c.repo_subpath]

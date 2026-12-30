@@ -78,9 +78,14 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   listagens `.lst-dry` que ele escreve, com `listing_diff.classify_dry_run` (o mesmo comparador
   de `drive-sync --dry-run-resync`). Aprova **se e só se**:
   - nenhum item (arquivo ou pasta) existe só no remoto;
-  - nenhum **arquivo** existe nos dois lados com tamanho ou data diferente (tolerância de 1s);
-    data de pasta não conta;
-  - nenhum caminho é arquivo num lado e pasta no outro.
+  - nenhum **arquivo** existe nos dois lados com tamanho ou data diferente (diferença de
+    1s ou mais); data de pasta não conta;
+  - nenhum caminho é arquivo num lado e pasta no outro;
+  - o remoto não está vazio enquanto o disco tem itens.
+
+  Nomes são comparados em NFC, como o rclone os casa; dois nomes do mesmo lado que só diferem na
+  forma Unicode reprovam. Sem marker (primeira sincronização) o gate não roda: o ciclo seguinte já
+  faz `--resync`.
 
   Itens só no disco não reprovam, em qualquer quantidade. Sem teto de volume: o limite de tempo
   do job (ADR-018) já o contém. O corte avisa como qualquer `[STUCK_JOB]` e deixa a trava do rclone;
@@ -110,7 +115,8 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   | só itens (arquivo ou pasta) a mais no disco | `SÓ-ADIÇÕES` | 0 |
   | item só no remoto | `TRAZ DE VOLTA DO PROTON` | 1 |
   | arquivo diferente nos dois lados | `TEM OVERWRITE` | 1 |
-  | rc≠0, ou listagem ausente ou ilegível | erro, sem veredito | 2 |
+  | disco com itens e remoto vazio | `PROTON VAZIO` | 1 |
+  | rc≠0, listagem ausente ou ilegível, ou pasta em que o daemon não roda bisync | erro, sem veredito | 2 |
 
   O comando leva as mesmas exclusões do daemon, inclusive as dos repositórios descobertos em pasta
   `auto` (hoje faltam no diagnóstico). Quando há item só no remoto e arquivo diferente, o título é `TEM OVERWRITE` e as duas listas
@@ -140,8 +146,9 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   propaga normalmente (o daemon já os trata) e também libera o guard. **Janela entre o dry-run e o
   `--resync` real:** o lock serializado (ADR-001) impede outra chamada do daemon, mas não uma
   mudança local. Arquivo novo ou editado sobe, como desejado. Arquivo **apagado** do disco nessa
-  janela volta do remoto: limite aceito em brief:S2 (a janela é o tempo de um dry-run, cerca de
-  25 min em `areas`).
+  janela volta do remoto: limite aceito em brief:S2 (a janela vai do começo
+  do dry-run ao começo do `--resync` real: cerca de 25 min em `areas`, mais os jobs de outras pastas
+  que rodarem entre os dois).
 
 ## Task plan
 

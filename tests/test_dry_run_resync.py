@@ -126,6 +126,7 @@ def _fake(rc, path1, path2, seen=None):
     ({"a": 1}, {"a": 1, "velho": 1}, 1, "TRAZ DE VOLTA DO PROTON"),
     ({"a": 1, "novo": 1}, {"a": 1, "velho": 1}, 1, "TRAZ DE VOLTA DO PROTON"),
     ({"a": 1}, {"a": 2}, 1, "TEM OVERWRITE"),
+    ({"a": 1}, {}, 1, "PROTON VAZIO"),
     ({"a": 1}, {"a": 2, "velho": 1}, 1, "TEM OVERWRITE"),
 ])
 def test_verdict_and_exit_code(tmp_path, capsys, path1, path2, code, verdict):
@@ -152,6 +153,21 @@ def test_auto_folder_uses_daemon_repo_excludes(tmp_path):
     with patch("drive_sync.dry_run_resync._run", _fake(0, {}, {}, seen)):
         run_dry_run_resync(app, "alvo")
     assert "/sub/repo/**" in seen[0]
+
+
+@pytest.mark.parametrize("mode", ["skip", "bundle"])
+def test_folder_without_bisync_has_no_verdict(tmp_path, capsys, mode):
+    app = _app(tmp_path)
+    app.folders[0].git_handling = mode
+    subprocess.run(["git", "init", "-q", tmp_path / "data"], check=True)
+    assert run_dry_run_resync(app, "alvo") == 2
+    assert "não roda bisync" in capsys.readouterr().out
+
+
+def test_missing_rclone_exits_2(tmp_path, capsys):
+    app = _app(tmp_path)
+    app.rclone.binary = "/nao/existe/rclone"
+    assert run_dry_run_resync(app, "alvo") == 2
 
 
 def test_auto_folder_that_is_a_repo_has_no_verdict(tmp_path, capsys):

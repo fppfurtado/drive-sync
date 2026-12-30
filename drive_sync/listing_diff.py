@@ -30,6 +30,7 @@ já usa por default (sem `--checksum`).
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -43,7 +44,7 @@ _HEADER_PREFIX = "# bisync listing"
 # Tolerância default de mtime. O protondrive trunca para segundos
 # (`...31.000000000`) enquanto o FS local guarda nanossegundos
 # (`...31.188035120`) — comparar mtime cru acusaria divergência em TODO arquivo.
-# Espelha o papel do `--modify-window` do rclone.
+# Espelha o `--modify-window` do rclone, para quem 1s exato já é diferença.
 DEFAULT_MODIFY_WINDOW_SECONDS = 1.0
 
 
@@ -78,8 +79,16 @@ class Divergence:
 
         É o critério do gate de ADR-019 e do diagnóstico manual. Item só no Path2
         reprova: pode ter sido apagado no disco, e a união o traria de volta.
+        Remoto vazio também: perder tudo lá pede uma pessoa, não um reenvio.
         """
-        return not self.only_path2 and not self.overwrites
+        return not (self.only_path2 or self.overwrites or self.remote_emptied)
+
+    @property
+    def remote_emptied(self) -> bool:
+        """True se o disco tem itens e o remoto, nenhum."""
+        return bool(self.only_path1) and not (
+            self.only_path2 or self.overwrites or self.identical
+        )
 
     @property
     def is_noop(self) -> bool:
@@ -142,6 +151,18 @@ def parse_listing(path: Path) -> dict[str, Entry]:
     return entries
 
 
+def _by_nfc(entries: dict[str, Entry]) -> tuple[dict[str, Entry], set[str]]:
+    """Reindexa por nome em NFC, como o rclone casa nomes; devolve também os repetidos."""
+    out: dict[str, Entry] = {}
+    clashes: set[str] = set()
+    for path, entry in entries.items():
+        key = unicodedata.normalize("NFC", path)
+        if key in out:
+            clashes.add(key)
+        out[key] = entry
+    return out, clashes
+
+
 def compare_listings(
     path1: dict[str, Entry],
     path2: dict[str, Entry],
@@ -154,6 +175,13 @@ def compare_listings(
     detecção de overwrite.
     """
     result = Divergence()
+    path1, clashes1 = _by_nfc(path1)
+    path2, clashes2 = _by_nfc(path2)
+    # Dois nomes do mesmo lado que só diferem na forma Unicode: par ambíguo, reprova.
+    clashes = clashes1 | clashes2
+    result.overwrites.extend(sorted(clashes))
+    path1 = {p: e for p, e in path1.items() if p not in clashes}
+    path2 = {p: e for p, e in path2.items() if p not in clashes}
 
     for p in sorted(path1.keys() - path2.keys()):
         result.only_path1.append(p)
@@ -170,7 +198,7 @@ def compare_listings(
             else:
                 result.identical += 1
             continue
-        if e1.size != e2.size or abs(e1.mtime - e2.mtime) > modify_window:
+        if e1.size != e2.size or abs(e1.mtime - e2.mtime) >= modify_window:
             result.overwrites.append(p)
         else:
             result.identical += 1

@@ -99,6 +99,9 @@ class Pair:
         data["TimeExpires"] = "2000-01-01T00:00:00-03:00"
         lck.write_text(json.dumps(data))
 
+    def remote_names(self) -> set[str]:
+        return {p.name for p in self.dst.iterdir()}
+
     def tree(self, root: Path) -> dict[str, bytes | None]:
         return {
             str(p.relative_to(root)): None if p.is_dir() else p.read_bytes()
@@ -177,6 +180,43 @@ def test_item_that_differs_keeps_both_versions(pair, calls, how):
     assert not pair.sync()
     assert calls == ["dry"]
     assert (pair.tree(pair.src), pair.tree(pair.dst)) == sides
+
+
+def test_emptied_remote_is_not_refilled(pair, calls, caplog):
+    for f in pair.dst.iterdir():
+        f.unlink()
+    assert not pair.sync()
+    assert not pair.sync()
+    assert "real" not in calls and not pair.tree(pair.dst)
+    assert "remoto vazio" in caplog.text
+
+
+def test_same_name_in_other_unicode_form_recovers(pair, calls):
+    nfc, nfd = "a\u00e7\u00e3o", "ac\u0327a\u0303o"
+    (pair.src / nfc).write_text("x\n")
+    shutil.copy2(pair.src / nfc, pair.dst / nfd)
+    pair.cut()
+    assert pair.sync()
+    assert calls == ["dry", "real"]
+    assert nfd in pair.remote_names() and nfc not in pair.remote_names()
+
+
+def test_failed_first_run_does_not_reach_the_gate(pair, calls):
+    pair.marker.unlink()
+    (pair.src / "f1").chmod(0)
+    if os.access(pair.src / "f1", os.R_OK):
+        pytest.skip("rodando como root")
+    (pair.dst / "f1").unlink()
+    assert not pair.sync()
+    assert calls == ["real"]
+
+
+def test_summary_skips_track_renames_notice():
+    text = (
+        "x ERROR : Ignoring --track-renames as it doesn't work with copy or move\n"
+        "x ERROR : permission denied\n"
+    )
+    assert "permission denied" in sync_engine._FIRST_ERROR_RE.search(text).group(0)
 
 
 def test_file_restored_after_applied_delete_is_kept(pair):

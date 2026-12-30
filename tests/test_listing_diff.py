@@ -138,10 +138,43 @@ def test_file_vs_dir_same_path_is_flagged(tmp_path):
     assert compare_listings(p1, p2).upload_only is False
 
 
+def test_dir_only_on_remote_is_not_upload_only(tmp_path):
+    f = '-  6 - - 2026-08-26T14:19:31.000000000+0000 "f"\n'
+    d = 'd  -1 - - 2026-08-26T14:19:31.000000000+0000 "pasta"\n'
+    div = compare_listings(_entries(tmp_path, "1.lst", f), _entries(tmp_path, "2.lst", f + d))
+    assert div.only_path2 == ["pasta"] and not div.upload_only
+
+
+@pytest.mark.parametrize("stamp,same", [("31.999000000", True), ("32.000000000", False)])
+def test_one_second_apart_is_already_different(tmp_path, stamp, same):
+    line = '-  10 - - 2026-08-26T14:19:{}+0000 "x"\n'
+    div = compare_listings(_entries(tmp_path, "1.lst", line.format("31.000000000")),
+                           _entries(tmp_path, "2.lst", line.format(stamp)))
+    assert div.upload_only is same
+
+
+def test_unicode_form_of_name(tmp_path):
+    line = '-  10 - - 2026-08-26T14:19:31.000000000+0000 "{}"\n'
+    nfc, nfd = line.format("a\u00e7\u00e3o"), line.format("ac\u0327a\u0303o")
+    one, other = _entries(tmp_path, "1.lst", nfc), _entries(tmp_path, "2.lst", nfd)
+    assert compare_listings(one, other).is_noop
+    both = _entries(tmp_path, "3.lst", nfc + nfd)
+    assert not compare_listings(both, other).upload_only
+
+
+def test_emptied_remote_is_not_upload_only(tmp_path):
+    f = _entries(tmp_path, "1.lst", '-  6 - - 2026-08-26T14:19:31.000000000+0000 "f"\n')
+    div = compare_listings(f, _entries(tmp_path, "2.lst", ""))
+    assert div.remote_emptied and not div.upload_only
+    assert compare_listings({}, {}).upload_only
+
+
 def test_dir_only_on_one_side_is_additive(tmp_path):
     p1 = _entries(tmp_path, "1.lst",
-                  'd  -1 - - 2026-08-26T14:19:31.000000000+0000 "novo-dir"\n')
-    p2 = _entries(tmp_path, "2.lst", "")
+                  'd  -1 - - 2026-08-26T14:19:31.000000000+0000 "novo-dir"\n'
+                  '-  6 - - 2026-08-26T14:19:31.000000000+0000 "f"\n')
+    p2 = _entries(tmp_path, "2.lst",
+                  '-  6 - - 2026-08-26T14:19:31.000000000+0000 "f"\n')
     div = compare_listings(p1, p2)
     assert div.upload_only is True
     assert div.only_path1 == ["novo-dir"]

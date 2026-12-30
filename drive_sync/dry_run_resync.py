@@ -22,7 +22,7 @@ import tempfile
 from pathlib import Path
 
 from .config import AppConfig, FolderConfig
-from .git_handler import classify_repos, repo_excludes
+from .git_handler import bundle_repos, classify_repos, repo_excludes
 from .listing_diff import Divergence, ListingParseError, classify_dry_run
 from .sync_engine import (
     AuthDegradedError,
@@ -93,6 +93,13 @@ def render_report(folder_name: str, remote: str, div: Divergence) -> str:
             "e no log isso apareceria como uma inócua `Skipped copy`.\n"
             "Decida a direção conscientemente antes de agir (playbook rc=7)."
         )
+    elif div.remote_emptied:
+        lines.append("VEREDITO: PROTON VAZIO — confira antes de recuperar.")
+        lines.append("")
+        lines.append(
+            "O disco tem itens e a pasta no Proton, nenhum. O `--resync` reenviaria tudo.\n"
+            "Se o Proton foi esvaziado de propósito, não recupere (playbook rc=7)."
+        )
     else:
         lines.append("VEREDITO: TRAZ DE VOLTA DO PROTON — confira antes de recuperar.")
         lines.append("")
@@ -112,6 +119,12 @@ async def _classify(
     engine = RcloneEngine(cfg)
     remote = remote_uri_for(folder, cfg)
     extra_excludes: list[str] = []
+    if folder.git_handling == "skip":
+        raise DryRunResyncError("pasta com git_handling=skip: o daemon não roda bisync nela.")
+    if folder.git_handling == "bundle" and bundle_repos(folder, cfg.git):
+        raise DryRunResyncError(
+            "pasta com git_handling=bundle e repositórios: o daemon não roda bisync nela."
+        )
     if folder.git_handling == "auto":
         classifications = classify_repos(folder, cfg.git)
         if any(c.repo_subpath == "" for c in classifications):
@@ -142,8 +155,8 @@ async def _classify(
 def run_dry_run_resync(cfg: AppConfig, folder_name: str) -> int:
     """Executa o diagnóstico e imprime o relatório.
 
-    Exit code: 0 = seguro (no-op ou só-adições) · 1 = traz item de volta do Proton
-    ou tem overwrite · 2 = erro, sem veredito.
+    Exit code: 0 = seguro (no-op ou só-adições) · 1 = traz item de volta do Proton,
+    tem overwrite ou Proton vazio · 2 = erro, sem veredito.
     O código é o contrato para scripting; o relatório é para o operador.
     """
     folder = next((f for f in cfg.folders if f.name == folder_name), None)
@@ -173,7 +186,7 @@ def run_dry_run_resync(cfg: AppConfig, folder_name: str) -> int:
                 "se o folder é legitimamente grande."
             )
             return 2
-        except DryRunResyncError as exc:
+        except (DryRunResyncError, OSError) as exc:
             print(f"erro: {exc}")
             return 2
 

@@ -34,7 +34,7 @@ rclone:
   # morto por queda de rede/storm 5xx no meio de um bisync longo) E um dry-run
   # prova que o --resync no máximo enviaria itens do disco, o daemon reconstrói o
   # baseline sozinho em vez de ficar degradado até recovery manual. Item só no
-  # Proton, ou arquivo diferente nos dois lados → NÃO age, permanece degradado.
+  # Proton, arquivo diferente nos dois lados ou Proton vazio → NÃO age, permanece degradado.
   # true (default). false = comportamento legado (loga BISYNC_FAIL, recovery manual).
   auto_resync_stale_listings: true
   # Expiração de lock de bisync órfão (ADR-022, #88). Um lock (.lck) cujo processo
