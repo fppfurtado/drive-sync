@@ -181,6 +181,14 @@ def test_lost_events_reach_every_folder_under_the_watch():
     assert _names_fired_by(lost) == ["a", "b"]
 
 
+def test_lost_events_name_matches_watchdog():
+    from watchdog import events
+    from drive_sync.watcher import _EVENTS_LOST
+    if not hasattr(events, "EVENT_TYPE_EVENTS_LOST"):
+        pytest.skip("este watchdog não emite o evento")
+    assert events.EVENT_TYPE_EVENTS_LOST == _EVENTS_LOST
+
+
 def test_symlink_belongs_to_the_folder_that_holds_it(observed):
     _, after = observed()
     assert after(lambda b: (b / "A/l").symlink_to(b / "A/B")) == ["a"]

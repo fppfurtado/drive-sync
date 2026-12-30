@@ -9,8 +9,8 @@ Características importantes:
 2. Deduplicação de subpastas configuradas: se /home/user/A e /home/user/A/B
    estão ambas no config, alterações dentro de B não disparam o job de A
    *além* do job de B — caso contrário, B seria sincronizado duas vezes
-   (como sub de A e como tarefa própria). B também não ganha watch próprio: o de A
-   já a cobre, e os eventos dela vão para o job de B.
+   (como sub de A e como tarefa própria). B também não ganha watch próprio
+   quando o de A a alcança: os eventos dela vão para o job de B.
 
 3. Os jobs são posts em uma asyncio.Queue; o "scheduler" do daemon
    consome essa fila com N workers em paralelo.
@@ -86,8 +86,9 @@ def watch_roots(folders: list[FolderConfig]) -> list[FolderConfig]:
     percorre a árvore duas vezes, e o registro domina o tempo de partida. Fica
     com watch próprio a pasta que o watch de cima não alcança (`_reaches`).
 
-    Limite: a decisão é da partida. Trocar a raiz de ~/X/Y por um symlink com o
-    daemon rodando a deixa só no ciclo periódico até o próximo restart.
+    Limite: a decisão é da partida. Se ~/X/Y, ou um diretório no caminho até
+    ela, virar symlink ou perder a leitura com o daemon rodando, ela fica só no
+    ciclo periódico até o próximo restart.
     """
     roots: list[FolderConfig] = []
     for f in sorted(folders, key=lambda f: len(f.local_path.parts)):
@@ -150,7 +151,11 @@ class _DebouncingHandler(FileSystemEventHandler):
         return owning_folder(path, self.all_folders) or self.folder
 
     def _covered(self) -> list[FolderConfig]:
-        """Tarefas que dependem deste watch."""
+        """Tarefas sob a raiz deste watch.
+
+        Inclui as que têm watch próprio: num estouro elas são enfileiradas duas
+        vezes, o que custa no máximo um sync a mais.
+        """
         if not self.dedupe:
             return [self.folder]
         root = self.folder.local_path
