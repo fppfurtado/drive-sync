@@ -27,7 +27,7 @@ observado ao vivo — logo um run legítimo longo segue protegido) e, quando o d
 renovar e **expira `<dur>` após a última renovação**. A recuperação do estado resultante NÃO é um proceed
 limpo: ao ultrapassar um lock expirado, o rclone **remove o lock E deleta as listings**, abortando `rc=7
 stale-listings` (brief:F9) — que o braço rc=7 (ADR-019, Spec estendido) então recupera de forma data-safe
-(dry-run prova união no-op → `--resync` real; divergência → degradado). Assim a feature **COMPÕE** com o
+(dry-run prova que no máximo se envia do disco → `--resync` real; divergência → degradado). Assim a feature **COMPÕE** com o
 rc7 (D6): `--max-lock` converte o wedge permanente rc=1 num rc=7 auto-recuperável no caso benigno. Nenhum
 código de detecção de liveness custom. O daemon fica quase intocado (só a flag no cmd); a sinalização
 degraded (ADR-005/watchdog) permanece como backstop para a janela `<dur>` até a expiração, para o caso
@@ -68,7 +68,7 @@ divergente, e para o caso (raro) de um bisync concorrente genuíno legítimo.
 - **D6 — A recuperação COMPÕE com o rc7; dependência dura de `auto_resync_stale_listings`; migração
   one-time (absorve brief:F9/F10).** Consequências do modelo corrigido:
   - **Composição:** expirar o lock não recupera sozinho — desemboca num rc=7 (o rclone deleta as
-    listings ao ultrapassar o lock expirado). O sucesso vem do braço ADR-019 (dry-run no-op → `--resync`).
+    listings ao ultrapassar o lock expirado). O sucesso vem do braço ADR-019 (dry-run aprovado → `--resync`).
     Logo esta feature tem **dependência dura de `rclone.auto_resync_stale_listings=true`**: com ele
     `false`, `--max-lock` converte o wedge rc=1 num wedge rc=7 (ainda degradado) — melhora parcial
     (o rc=7 é diagnosticável/recuperável pelo playbook), mas não auto-cura. Registrado como constraint
@@ -141,7 +141,7 @@ vivo?) foi retirado no frame por teste ao vivo (F3), não re-spikado aqui.
   Testes de integração (a)/(b) `skipif` sem rclone no PATH.
   **Cap de teste (LOG explícito no ADR — SP-T4):** (i) a COMPOSIÇÃO fim-a-fim (rc=7 → ADR-019 dry-run
   no-op → `--resync` → sucesso) roda em `bisync_folder` contra um remote real → NÃO automatizada aqui; o
-  gate `_dryrun_resync_is_noop` já tem cobertura própria nos testes do ADR-019, e o no-op do caso benigno
+  gate de ADR-019 já tem cobertura própria nos seus testes, e o no-op do caso benigno
   foi observado ao vivo no `debug` (2026-09-10); (ii) a RENOVAÇÃO-enquanto-vivo foi validada ao vivo no
   frame (brief:F3, ~100s) e não é re-testada (exigiria rclone vivo >2min). Sinal de regressão para ambos:
   reaparecimento de `prior lock file found` com bisync vivo em produção (invalidator). — depends on:
@@ -201,7 +201,7 @@ vivo?) foi retirado no frame por teste ao vivo (F3), não re-spikado aqui.
   persistentes, reavaliar — mas sem valor afirmado isolado hoje.)
 - **Cobertura de teste fim-a-fim de S1/S2 — carried-narrowed (decisão consciente).** O critério
   verificável de S1 é coberto pela CADEIA: (i) SP-T3(a) prova o MECANISMO rápido/determinístico (lock
-  expirado destrava rc=1 → rc=7); (ii) o gate ADR-019 (`_dryrun_resync_is_noop`) que recupera o rc=7 já
+  expirado destrava rc=1 → rc=7); (ii) o gate de ADR-019 que recupera o rc=7 já
   tem cobertura própria nos testes do rc7 Spec; (iii) o no-op do caso benigno foi observado ao vivo no
   `debug`. NÃO se automatiza o e2e através de `bisync_folder`+remote real (exigiria um Proton remote;
   lento/frágil). S2 (dois processos vivos colidindo) não é automatizável barato — cap LOG-ado (SP-T3) +

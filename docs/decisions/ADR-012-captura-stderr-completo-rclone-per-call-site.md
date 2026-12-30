@@ -46,7 +46,7 @@ Persistir o stderr completo de cada call-site de erro do rclone em um arquivo de
    - `[MKDIR_FAIL]`
    Formato canonical de log: `[<folder>] [<TAG>] <summary> (full stderr: <path>)`. `journalctl --user -u drive-sync --grep "BISYNC_FAIL"` vira primary investigation tool sem conhecimento out-of-band do schema de arquivos.
 
-4. **Sumário no log = primeira linha `ERROR:`:** regex `^.*ERROR\s*:\s*(.+)$` (multiline). Quando o stderr não contém linha `ERROR:` (cenário raro: rclone abort prematuro), fallback ao tail-truncate atual (`err.strip()[-500:]`) preserva comportamento legado e zero regressão observacional.
+4. **Sumário no log = primeira linha `ERROR:`:** regex `^.*ERROR\s*:\s*(.+)$` (multiline), pulando o aviso `Ignoring --track-renames`, que sai como `ERROR` em todo `--resync` e nunca é a causa. Quando o stderr não contém linha `ERROR:` (cenário raro: rclone abort prematuro), fallback ao tail-truncate atual (`err.strip()[-500:]`) preserva comportamento legado e zero regressão observacional.
 
 5. **Out-of-scope desta decisão:**
    - Linha 92 (`AuthDegradedError.stderr_tail` em `_classify_rclone_stderr`) — payload de exceção, semântica distinta; cobertura exigiria refactor do consumer downstream (ADR-003). Deferred.

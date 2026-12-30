@@ -444,7 +444,7 @@ class RcloneConfig:
     max_job_runtime_seconds: int = 7200
     # #47 / ADR-019: kill-switch da auto-recuperação data-safe de rc=7 stale-listings.
     # true (default) = quando um bisync aborta stale-listings E um dry-run prova que
-    # o --resync é união no-op, o daemon auto-recupera; false = comportamento legado
+    # o --resync no máximo envia itens do disco, o daemon auto-recupera; false = comportamento legado
     # (loga BISYNC_FAIL, permanece degradado, recovery manual pelo playbook).
     auto_resync_stale_listings: bool = True
     # #88 / ADR-022: idade (segundos) além da qual um lock de bisync órfão é

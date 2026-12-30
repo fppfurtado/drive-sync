@@ -57,7 +57,7 @@ rclone lsl proton:Sync/ > ~/.local/state/drive-sync/snapshots/pre-recovery-$(dat
 
 ## Recuperação rc=7 — stale-listings (benigno)
 
-> **Desde [ADR-019](../decisions/ADR-019-auto-resync-gated-rc7-stale-listings.md) (#47) o caso benigno auto-recupera.** Com `rclone.auto_resync_stale_listings: true` (default), o daemon roda `--resync --dry-run` ao detectar stale-listings e, **se** provar união no-op (as duas árvores batem), reconstrói o baseline sozinho — sem este procedimento manual. Confirme com `journalctl --user -u drive-sync --grep "BISYNC_AUTORESYNC"` (`recovered`). Este procedimento manual é o **fallback** para quando o auto-resync **não** agiu: kill-switch off (`skipped (disabled)`), divergência real detectada pelo dry-run (`skipped (divergent…)`), ou o resync auto falhou. No caso divergente, o auto-resync se recusa **por design** (data-safety) — trate como o [caso rc=1](#recuperação-rc1--too-many-deletes-perigoso): decida a direção conscientemente antes de forçar.
+> **O caso benigno auto-recupera ([ADR-019](../decisions/ADR-019-auto-resync-gated-rc7-stale-listings.md)).** Com `rclone.auto_resync_stale_listings: true` (default), o daemon roda `--resync --dry-run` ao detectar stale-listings e, **se** a recuperação no máximo enviar itens que só existem no disco, reconstrói o baseline sozinho. Confirme com `journalctl --user -u drive-sync --grep "BISYNC_AUTORESYNC"` (`recovered`). Este procedimento manual é o **fallback** para quando ele **não** agiu: kill-switch off (só `[BISYNC_FAIL]`, sem linha `[BISYNC_AUTORESYNC]`), divergência real (`skipped (divergent…)`, que cita exemplos dos itens), ou falha que se repete a cada ciclo (`skipped (inconclusive…)` ou `skipped (resync real falhou…)`). No caso divergente ele se recusa **por design**: siga o pré-check abaixo.
 
 O estado `.lst` morreu, mas os dados locais e remotos estão intactos. Recuperação = reconstruir o baseline.
 
@@ -69,10 +69,14 @@ drive-sync --dry-run-resync <folder>
 
 Roda o `--resync --dry-run` com os flags/excludes **exatos do daemon** (mesma fonte que `bisync_folder` usa) num workdir temporário — o cache real fica intocado — e classifica a divergência lendo os listings dos dois lados:
 
-- **`VEREDITO: união NO-OP`** ou **`VEREDITO: SÓ-ADIÇÕES`** → **data-safe**, siga para a recuperação abaixo. Nenhum arquivo existe nos dois lados com conteúdo divergente, então o resync apenas cria.
-- **`VEREDITO: TEM OVERWRITE`** → **NÃO é data-safe.** Os paths listados existem nos dois lados divergentes; o resync sobrescreveria o lado perdedor, destruindo aquela versão. Trate como o [caso rc=1](#recuperação-rc1--too-many-deletes-perigoso): decida a direção conscientemente.
+- **`VEREDITO: união NO-OP`** ou **`VEREDITO: SÓ-ADIÇÕES`** → **data-safe**, siga para a recuperação abaixo. O resync no máximo envia itens que só existem no disco.
+- **`VEREDITO: TRAZ DE VOLTA DO PROTON`** → a recuperação baixaria ao disco os itens listados. Confira se algum foi **apagado ou movido no disco**:
+  1. se foi, apague esse item no Proton (vai para a lixeira) e rode o diagnóstico de novo;
+  2. quando a lista só tiver itens que você quer no disco, siga para a recuperação abaixo. Ela roda o `--resync` sem gate, então traz tudo que estiver na lista.
+- **`VEREDITO: TEM OVERWRITE`** → **NÃO é data-safe.** Os paths listados existem nos dois lados divergentes; o resync sobrescreveria o lado perdedor, destruindo aquela versão. Apagar o marker faz valer a **versão do disco**. Para cada path, antes disso: se quer a do Proton, baixe-a por cima da do disco; na dúvida, baixe-a para outra pasta e guarde. Se o path é arquivo num lado e pasta no outro, renomeie um dos dois antes, senão a recuperação falha. Se houver também itens só no Proton, vale para eles o ponto anterior.
+- **`VEREDITO: PROTON VAZIO`** → o disco tem itens e a pasta no Proton, nenhum. Se a pasta sempre foi vazia e só agora ganhou arquivo, recuperar é seguro (e o daemon costuma fazê-lo sozinho). Senão, descubra por que esvaziou. Se quer o conteúdo de volta lá, siga para a recuperação, que reenvia tudo.
 
-Exit code para scripting: `0` seguro · `1` tem overwrite · `2` erro.
+Exit code para scripting: `0` seguro · `1` traz de volta, tem overwrite ou Proton vazio · `2` erro, sem veredito.
 
 > **Por que não comparar o top-level à mão.** A versão anterior deste passo mandava comparar `rclone lsf --dirs-only` com `ls -1` — só diretórios, só o primeiro nível. No incidente do `areas` (#92) a divergência estava **quatro níveis abaixo** (`caldav/collections/.git/objects/…`) e esse pré-check teria passado trivialmente, sem tocar na pergunta que de fato decide.
 >
@@ -94,7 +98,7 @@ systemctl --user start drive-sync.service
 systemctl --user start drive-sync-watchdog.timer   # se você o parou
 ```
 
-Verifique a [recuperação](#verificação-comum). Se o pré-check acusou **`TEM OVERWRITE`** (divergência real, não só estado perdido), trate como o caso rc=1 too-many-deletes abaixo — decida a direção conscientemente.
+Verifique a [recuperação](#verificação-comum). Se o pré-check **não** deu `NO-OP` nem `SÓ-ADIÇÕES`, faça antes o que o veredito dele pede, acima.
 
 ---
 

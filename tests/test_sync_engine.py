@@ -26,7 +26,6 @@ from drive_sync.sync_engine import (
     _classify_rclone_stderr,
     _is_stale_listings,
     _is_too_many_deletes,
-    _dryrun_resync_is_noop,
     _state_marker_for,
     _configure_infra_detection,
     _infra_storm_active,
@@ -1148,19 +1147,23 @@ async def test_bisync_passes_folder_timeout_to_every_run(tmp_path, monkeypatch):
 # Auto-recuperação gated de rc=7 stale-listings (SP-T4 · #47 · ADR-019)
 # ---------------------------------------------------------------------------
 
-# Amostras de dry-run (SP-T1 — docs/spikes/SP-T1-autoresync-dryrun-parse.md).
-_DRYRUN_NOOP = (
-    "NOTICE: - Path2  Resync is copying files to  - Path1\n"
-    "NOTICE: - Path1  Resync is copying files to  - Path2\n"
-    "Transferred:   \t          0 B / 0 B, -, 0 B/s, ETA -\n"
-    "Checks:                 6 / 6, 100%, Listed 16\n"
-)
-_DRYRUN_DIVERGENT = (
-    "NOTICE: - Path2  Resync is copying files to  - Path1\n"
-    "NOTICE: only-remote.txt: Skipped copy as --dry-run is set (size 18)\n"
-    "Transferred:   \t         23 B / 23 B, 100%, 0 B/s, ETA -\n"
-    "Transferred:            1 / 1, 100%\n"
-)
+# Listagens (path1, path2) que o dry-run deixa no workdir temporário.
+_F = '- 6 - - 2026-08-26T14:19:31.000000000+0000 "f"\n'
+_R = '- 6 - - 2026-08-26T14:19:31.000000000+0000 "so-remoto"\n'
+_DRYRUN_NOOP = (_F, _F)
+_DRYRUN_DIVERGENT = (_F, _F + _R)
+
+
+def _dry_run(cmd, bodies):
+    """Escreve as listagens que o dry-run do rclone deixaria no workdir."""
+    workdir = Path(cmd[cmd.index("--workdir") + 1])
+    for side, body in enumerate(bodies, start=1):
+        (workdir / f"par.path{side}.lst-dry").write_text(
+            "# bisync listing v1 from 2026-01-01T00:00:00+0000\n" + body
+        )
+    return (0, "", "")
+
+
 _STALE_STDERR = (
     "ERROR : Bisync critical error: cannot find prior Path1 or Path2 listings\n"
     "ERROR : Bisync aborted. Must run --resync to recover."
@@ -1176,7 +1179,7 @@ def _real_resync_calls(captured):
 
 
 def _make_stuck_fake_run(captured, *, dryrun_out, resync_rc=0):
-    """fake _run: mkdir ok; bisync plano → rc=7 stale; --dry-run → dryrun_out (stderr);
+    """fake _run: mkdir ok; bisync plano → rc=7 stale; --dry-run → listagens dryrun_out;
     --resync real → resync_rc."""
     async def fake_run(cmd, timeout=None):
         captured.append(cmd)
@@ -1184,7 +1187,7 @@ def _make_stuck_fake_run(captured, *, dryrun_out, resync_rc=0):
             return (0, "", "")
         if "bisync" in cmd:
             if "--dry-run" in cmd:
-                return (0, "", dryrun_out)
+                return _dry_run(cmd, dryrun_out)
             if "--resync" in cmd:
                 return (resync_rc, "", "" if resync_rc == 0 else "resync failed")
             return (7, "", _STALE_STDERR)  # bisync plano preso
@@ -1197,14 +1200,6 @@ def _prime_marker(app, folder):
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.touch()  # marker existe → bisync não é first-run (simula folder preso)
     return marker
-
-
-def test_dryrun_resync_is_noop_parse():
-    assert _dryrun_resync_is_noop(_DRYRUN_NOOP) is True
-    assert _dryrun_resync_is_noop(_DRYRUN_DIVERGENT) is False
-    # Fail-safe: output vazio / sem sinal de stats → NÃO no-op.
-    assert _dryrun_resync_is_noop("") is False
-    assert _dryrun_resync_is_noop("Transferred: 5 B / 5 B") is False
 
 
 async def test_autoresync_recovers_on_noop_dryrun(tmp_path, monkeypatch):
@@ -1325,7 +1320,7 @@ async def test_autoresync_retries_after_transient_resync_failure(tmp_path, monke
             return (0, "", "")
         if "bisync" in cmd:
             if "--dry-run" in cmd:
-                return (0, "", _DRYRUN_NOOP)
+                return _dry_run(cmd, _DRYRUN_NOOP)
             if "--resync" in cmd:
                 rc = next(resync_rcs)
                 return (rc, "", "" if rc == 0 else "connection refused")
