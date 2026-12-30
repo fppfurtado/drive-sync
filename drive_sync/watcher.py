@@ -38,6 +38,9 @@ from .config import AppConfig, FolderConfig
 # Eventos que NÃO representam mudança no FS (#29) — filtrados no handler.
 _READ_ONLY_EVENT_TYPES = frozenset({EVENT_TYPE_OPENED, EVENT_TYPE_CLOSED_NO_WRITE})
 
+# Literal, não import: só versões recentes do watchdog definem o evento.
+_EVENTS_LOST = "events_lost"
+
 log = logging.getLogger(__name__)
 
 
@@ -80,16 +83,31 @@ def watch_roots(folders: list[FolderConfig]) -> list[FolderConfig]:
     """Tarefas que precisam de watch próprio: as que nenhuma outra já cobre (#97).
 
     O watch é recursivo, então o de ~/X já vê tudo sob ~/X/Y. Registrar os dois
-    percorre a árvore duas vezes, e o registro domina o tempo de partida. Uma
-    pasta alcançada por symlink fica com watch próprio: o watchdog não segue
-    symlinks, e o watch da pasta de cima não a veria.
+    percorre a árvore duas vezes, e o registro domina o tempo de partida. Fica
+    com watch próprio a pasta que o watch de cima não alcança (`_reaches`).
+
+    Limite: a decisão é da partida. Trocar a raiz de ~/X/Y por um symlink com o
+    daemon rodando a deixa só no ciclo periódico até o próximo restart.
     """
     roots: list[FolderConfig] = []
     for f in sorted(folders, key=lambda f: len(f.local_path.parts)):
-        covered = any(f.local_path.is_relative_to(r.local_path) for r in roots)
-        if not covered or f.local_path.resolve() != f.local_path:
+        if not any(_reaches(r.local_path, f.local_path) for r in roots):
             roots.append(f)
     return roots
+
+
+def _reaches(root: Path, path: Path) -> bool:
+    """True se o watch recursivo de `root` chega a `path`.
+
+    O watchdog não segue symlink e pula em silêncio diretório que não pode listar.
+    """
+    if not path.is_relative_to(root):
+        return False
+    while path != root:
+        if path.is_symlink() or not os.access(path.parent, os.R_OK | os.X_OK):
+            return False
+        path = path.parent
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -120,21 +138,23 @@ class _DebouncingHandler(FileSystemEventHandler):
         self._timers: dict[str, threading.Timer] = {}
         self._lock = threading.Lock()
 
-    def _owner(self, raw_path: str | bytes) -> FolderConfig | None:
-        """Tarefa que deve reagir a uma mudança em `raw_path`; None se ilegível."""
-        path = Path(os.fsdecode(raw_path))
-        try:
-            resolved = path.resolve()
-        except (OSError, RuntimeError):
-            return None
+    def _owner(self, raw_path: str | bytes) -> FolderConfig:
+        """Tarefa que deve reagir a uma mudança em `raw_path`.
+
+        O path não é resolvido: um symlink pertence a quem o contém, não à
+        tarefa para onde aponta.
+        """
         if not self.dedupe:
             return self.folder
-        # Um symlink que aponta para fora de toda tarefa pertence a quem o contém.
-        return (
-            owning_folder(resolved, self.all_folders)
-            or owning_folder(path, self.all_folders)
-            or self.folder
-        )
+        path = Path(os.fsdecode(raw_path))
+        return owning_folder(path, self.all_folders) or self.folder
+
+    def _covered(self) -> list[FolderConfig]:
+        """Tarefas que dependem deste watch."""
+        if not self.dedupe:
+            return [self.folder]
+        root = self.folder.local_path
+        return [f for f in self.all_folders if f.local_path.is_relative_to(root)]
 
     def on_any_event(self, event: FileSystemEvent) -> None:
         # Leituras não são mudança (#29): watchdog >= 4 emite opened/
@@ -143,12 +163,18 @@ class _DebouncingHandler(FileSystemEventHandler):
         # ritmo do debounce; qualquer leitor externo (ls, IDE) idem.
         if event.event_type in _READ_ONLY_EVENT_TYPES:
             return
+        # Fila do kernel estourou: não há como saber qual tarefa mudou.
+        if event.event_type == _EVENTS_LOST:
+            for folder in self._covered():
+                self._debounce(folder)
+            return
         # Eventos de diretório também contam — criação de pasta vazia é um
         # caso real. Um move entre duas tarefas da mesma árvore chega como um
         # evento só, e as duas mudaram: a da origem e a do destino.
         owners: dict[str, FolderConfig] = {}
         for raw_path in (event.src_path, event.dest_path):
-            if raw_path and (owner := self._owner(raw_path)) is not None:
+            if raw_path:
+                owner = self._owner(raw_path)
                 owners[owner.name] = owner
         for owner in owners.values():
             self._debounce(owner)

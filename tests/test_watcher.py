@@ -1,4 +1,5 @@
 """Tests for watcher.owning_folder — the sub-path deduplication logic."""
+import os
 import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -140,6 +141,51 @@ def test_folder_reached_by_symlink_keeps_its_watch(tmp_path):
     assert _roots(folders) == ["a", "l"]
 
 
+def test_folder_below_symlink_keeps_its_watch(tmp_path):
+    (tmp_path / "A").mkdir()
+    (tmp_path / "fora/B").mkdir(parents=True)
+    (tmp_path / "A/link").symlink_to(tmp_path / "fora")
+    folders = [_folder("a", f"{tmp_path}/A"), _folder("b", f"{tmp_path}/A/link/B")]
+    assert _roots(folders) == ["a", "b"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root lista qualquer diretório")
+def test_folder_below_unlistable_dir_keeps_its_watch(tmp_path):
+    (tmp_path / "A/priv/B").mkdir(parents=True)
+    (tmp_path / "A/priv").chmod(0o311)
+    try:
+        folders = [_folder("a", f"{tmp_path}/A"), _folder("b", f"{tmp_path}/A/priv/B")]
+        assert _roots(folders) == ["a", "b"]
+    finally:
+        (tmp_path / "A/priv").chmod(0o755)
+
+
+def _names_fired_by(event):
+    folders = [
+        _folder("a", "/home/user/A"),
+        _folder("b", "/home/user/A/B"),
+        _folder("d", "/home/user/D"),
+    ]
+    h = _DebouncingHandler(
+        folder=folders[0], all_folders=folders,
+        loop=MagicMock(), queue=MagicMock(), dedupe_subpaths=True,
+    )
+    h.on_any_event(event)
+    for t in h._timers.values():
+        t.cancel()
+    return sorted(h._timers)
+
+
+def test_lost_events_reach_every_folder_under_the_watch():
+    lost = MagicMock(event_type="events_lost", src_path="/home/user/A", dest_path="")
+    assert _names_fired_by(lost) == ["a", "b"]
+
+
+def test_symlink_belongs_to_the_folder_that_holds_it(observed):
+    _, after = observed()
+    assert after(lambda b: (b / "A/l").symlink_to(b / "A/B")) == ["a"]
+
+
 @pytest.fixture
 def observed(tmp_path):
     """Watcher real (inotify) sobre mãe `A` e filha `A/B`; devolve quem disparou."""
@@ -195,16 +241,7 @@ def test_move_event_alone_reaches_origin_and_destination():
     """O watchdog costuma emitir também o modified da pasta de destino, que mascara
     o caso no teste real; não quando o destino é a própria raiz da filha."""
     from watchdog.events import DirMovedEvent
-    folders = [_folder("a", "/home/user/A"), _folder("b", "/home/user/A/B")]
-    h = _DebouncingHandler(
-        folder=folders[0], all_folders=folders,
-        loop=MagicMock(), queue=MagicMock(), dedupe_subpaths=True,
-    )
-    h.on_any_event(DirMovedEvent("/home/user/A/tmp", "/home/user/A/B"))
-    timers = dict(h._timers)
-    for t in timers.values():
-        t.cancel()
-    assert sorted(timers) == ["a", "b"]
+    assert _names_fired_by(DirMovedEvent("/home/user/A/tmp", "/home/user/A/B")) == ["a", "b"]
 
 
 def test_without_dedupe_both_react(observed):
