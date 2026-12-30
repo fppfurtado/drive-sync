@@ -11,8 +11,8 @@
   remotos intactos, só o baseline morreu** — e o daemon passou a abortar a pasta a cada ciclo com
   `rc=7: cannot find prior Path1 or Path2 listings ... Must run --resync to recover`, permanecendo
   degradado **até `--resync` manual**.
-- **Frame:** `briefs/auto-resync-gated-rc7-stale-listings.md` (v1, frozen 2026-08-27). Spec
-  `specs/spec-autoresync-rc7-stale-listings.md` (v1). Tracker **#47**. Braço de **código** da família
+- **Frame:** `briefs/auto-resync-gated-rc7-stale-listings.md` (v2). Spec
+  `specs/spec-autoresync-rc7-stale-listings.md` (v3). Tracker **#47**. Braço de **código** da família
   de recovery bisync; o braço-doc (playbook manual) é `briefs/recovery-safety-abort-bisync.md`.
 - **Decisão base emendada:** o invariante **"bisync errors do NOT auto-recover"** (ADR-003 /
   CLAUDE.md § Operational Invariants). Este ADR abre uma **exceção restrita** a ele, na mesma forma

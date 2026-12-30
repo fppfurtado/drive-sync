@@ -74,7 +74,7 @@ Roda o `--resync --dry-run` com os flags/excludes **exatos do daemon** (mesma fo
   1. se foi, apague esse item no Proton (vai para a lixeira) e rode o diagnóstico de novo;
   2. quando a lista só tiver itens que você quer no disco, siga para a recuperação abaixo. Ela roda o `--resync` sem gate, então traz tudo que estiver na lista.
 - **`VEREDITO: TEM OVERWRITE`** → **NÃO é data-safe.** Os paths listados existem nos dois lados divergentes; o resync sobrescreveria o lado perdedor, destruindo aquela versão. Apagar o marker faz valer a **versão do disco**. Para cada path, antes disso: se quer a do Proton, baixe-a por cima da do disco; na dúvida, baixe-a para outra pasta e guarde. Se o path é arquivo num lado e pasta no outro, renomeie um dos dois antes, senão a recuperação falha. Se houver também itens só no Proton, vale para eles o ponto anterior.
-- **`VEREDITO: PROTON VAZIO`** → o disco tem itens e a pasta no Proton, nenhum. Descubra por que esvaziou. Se quer o conteúdo de volta lá, siga para a recuperação, que reenvia tudo.
+- **`VEREDITO: PROTON VAZIO`** → o disco tem itens e a pasta no Proton, nenhum. Se a pasta sempre foi vazia e só agora ganhou arquivo, recuperar é seguro (e o daemon costuma fazê-lo sozinho). Senão, descubra por que esvaziou. Se quer o conteúdo de volta lá, siga para a recuperação, que reenvia tudo.
 
 Exit code para scripting: `0` seguro · `1` traz de volta, tem overwrite ou Proton vazio · `2` erro, sem veredito.
 
@@ -98,7 +98,7 @@ systemctl --user start drive-sync.service
 systemctl --user start drive-sync-watchdog.timer   # se você o parou
 ```
 
-Verifique a [recuperação](#verificação-comum). Se o pré-check acusou **`TEM OVERWRITE`** (divergência real, não só estado perdido), trate como o caso rc=1 too-many-deletes abaixo — decida a direção conscientemente.
+Verifique a [recuperação](#verificação-comum). Se o pré-check **não** deu `NO-OP` nem `SÓ-ADIÇÕES`, faça antes o que o veredito dele pede, acima.
 
 ---
 

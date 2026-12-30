@@ -77,7 +77,8 @@ class Divergence:
     def upload_only(self) -> bool:
         """True se o resync no máximo ENVIA itens que só existem no Path1 (local).
 
-        É o critério do gate de ADR-019 e do diagnóstico manual. Item só no Path2
+        É o critério do gate de ADR-019 e do diagnóstico manual; o gate ainda aceita
+        o remoto que já estava vazio na última rodada boa. Item só no Path2
         reprova: pode ter sido apagado no disco, e a união o traria de volta.
         Remoto vazio também: perder tudo lá pede uma pessoa, não um reenvio.
         """

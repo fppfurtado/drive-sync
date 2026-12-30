@@ -169,7 +169,10 @@ def bundle_repos(folder: FolderConfig, git_cfg: GitConfig) -> list[Path]:
     kept: list[Path] = []
     for repo in repos:
         if is_linked_worktree(repo):
-            log.info("[%s] [REPO_SKIP] %s (linked_worktree)", folder.name, repo)
+            log.info(
+                "[%s] [REPO_SKIP] %s (linked_worktree)", folder.name,
+                repo.relative_to(folder.local_path) if repo != folder.local_path else "<root>",
+            )
         else:
             kept.append(repo)
     return kept

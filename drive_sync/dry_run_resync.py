@@ -3,7 +3,8 @@
 Responde, ANTES de qualquer ação, à pergunta que governa o recovery de um abort
 rc=7: **o `--resync` deste folder só enviaria itens do disco (seguro), ou traria
 algo de volta do Proton ou sobrescreveria conteúdo divergente?** O critério é o
-mesmo do gate automático (`Divergence.upload_only`, ADR-019).
+mesmo do gate automático (`Divergence.upload_only`, ADR-019), menos num caso: só o
+gate sabe que o Proton já estava vazio na última rodada boa.
 
 Existe porque o playbook manual pedia ao operador (a) um pré-check que só compara
 o top-level — cego para a divergência que de fato decide — e (b) transcrever ~45
@@ -98,7 +99,8 @@ def render_report(folder_name: str, remote: str, div: Divergence) -> str:
         lines.append("")
         lines.append(
             "O disco tem itens e a pasta no Proton, nenhum. O `--resync` reenviaria tudo.\n"
-            "Se o Proton foi esvaziado de propósito, não recupere (playbook rc=7)."
+            "Se o Proton foi esvaziado de propósito, não recupere (playbook rc=7). Se a\n"
+            "pasta sempre foi vazia e só agora ganhou arquivo, recuperar é seguro."
         )
     else:
         lines.append("VEREDITO: TRAZ DE VOLTA DO PROTON — confira antes de recuperar.")

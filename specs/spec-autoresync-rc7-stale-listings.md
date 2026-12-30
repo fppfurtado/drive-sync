@@ -93,7 +93,7 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   quando ela vence (`max_lock_seconds`; com 0, só à mão), a rodada seguinte volta a este gate, e o
   que já subiu não é reenviado. Pacotes `.gitbundle` que o daemon envia não têm tratamento
   especial: se mudaram desde a última rodada boa, reprovam (brief:S1). O predicado é
-  um só, em `listing_diff`, usado pelo gate e pelo diagnóstico manual (D9). Substitui a leitura do log (`_dryrun_resync_is_noop`), que deixa de existir.
+  um só, em `listing_diff`, usado pelo gate e pelo diagnóstico manual (D9); só o gate conhece a exceção do `Empty prior`. Substitui a leitura do log (`_dryrun_resync_is_noop`), que deixa de existir.
 
 - **D8 — Três vereditos do dry-run** (resolve #105):
 
@@ -116,7 +116,7 @@ falha→`False`, e o staleness ADR-005 sinaliza como hoje).
   | só itens (arquivo ou pasta) a mais no disco | `SÓ-ADIÇÕES` | 0 |
   | item só no remoto | `TRAZ DE VOLTA DO PROTON` | 1 |
   | arquivo diferente nos dois lados | `TEM OVERWRITE` | 1 |
-  | disco com itens e remoto vazio | `PROTON VAZIO` | 1 |
+  | disco com itens e remoto vazio (sem saber se já estava na última rodada boa) | `PROTON VAZIO` | 1 |
   | rc≠0, listagem ausente ou ilegível, ou pasta em que o daemon não roda bisync | erro, sem veredito | 2 |
 
   O comando leva as mesmas exclusões do daemon, inclusive as dos repositórios descobertos em pasta

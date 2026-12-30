@@ -3,10 +3,10 @@
 Cobrem os dois findings do review no-anchor (F1/F2) e o contrato de exit code,
 que é o que um script consome:
 
-    0 = seguro · 1 = traz item de volta do Proton ou tem overwrite · 2 = sem veredito
+    0 = seguro · 1 = divergência (traz de volta, overwrite, Proton vazio) · 2 = sem veredito
 
 O caso crítico é F1: uma falha de auth NUNCA pode sair com 1 — esse código
-significa "TEM OVERWRITE", e um script o leria como veredito de divergência
+significa divergência, e um script o leria como veredito de divergência
 destrutiva quando na verdade não houve veredito algum.
 """
 from __future__ import annotations
@@ -67,14 +67,14 @@ def test_unknown_folder_exits_2(tmp_path, capsys):
 
 
 def test_auth_failure_exits_2_never_1(tmp_path, capsys):
-    """F1: exit 1 significa TEM OVERWRITE — uma falha de auth não pode usá-lo."""
+    """F1: exit 1 significa divergência — uma falha de auth não pode usá-lo."""
     async def boom(cmd, timeout=None):
         raise AuthDegradedError("invalid_credentials", 8002, "401 Unauthorized")
 
     with patch("drive_sync.dry_run_resync._run", boom):
         rc = run_dry_run_resync(_app(tmp_path), "alvo")
 
-    assert rc == 2, "falha de auth jamais pode sair com 1 (= TEM OVERWRITE)"
+    assert rc == 2, "falha de auth jamais pode sair com 1 (= divergência)"
     out = capsys.readouterr().out
     assert "autenticação degradada" in out
     assert "nenhum veredito produzido" in out
